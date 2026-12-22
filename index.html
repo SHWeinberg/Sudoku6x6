@@ -282,7 +282,7 @@ details.about p{margin:8px 0 0}
 .cage.on{stroke:var(--accent);stroke-width:2.6;opacity:1}
 .cbg{fill:var(--cell);opacity:.9}
 .dec{fill:var(--accent);font-weight:700}
-.obox.cbox.sel{stroke:var(--accent);stroke-width:2.6}
+.obox.cbox.sel{stroke:var(--accent);stroke-width:2.6} .obox.cbox.wrong{fill:var(--wrongbg)}
 .csum{font-size:11px;font-weight:700;fill:var(--ink)}
 .gv,.ev,.sv{font-size:34px;text-anchor:middle;dominant-baseline:central}
 .gv{font-weight:700;fill:var(--given)} .ev{font-weight:400;fill:var(--entry)} .sv{font-weight:400;fill:var(--ok)}
@@ -926,6 +926,19 @@ function xsVal(v) {
 }
 /* Numbered Rooms over real digits: the digit in the cell the first digit points at */
 function roomVal(v) { const i = ptrIdx(v[0]); return i < 0 ? null : v[i]; }
+/* Chained Rooms over real digits: follow the pointer h times (each digit points at a cell of the line); the clue is the digit in the last cell reached.
+   null when a pointer names no cell. h = 1 is plain Numbered Rooms. */
+function chainVal(v, h) { let d = v[0]; for (let k = 0; k < h; k++) { const i = ptrIdx(d); if (i < 0) return null; d = v[i]; } return d; }
+const chainHops = kind => kind === 'nc2' ? 2 : kind === 'nc3' ? 3 : 0;
+/* Coordinate Rooms: the clue line runs forward (f) from the clue's edge; u is f turned a quarter clockwise. The first two digits of the line are a
+   row R counted along u and a column C counted along f, starting from the corner of the clue's own edge, so the rule reads the same from every side.
+   The clue is the digit in that cell of the grid. */
+function coordFrame(seq) {
+  const f = [rowOf(seq[1]) - rowOf(seq[0]), colOf(seq[1]) - colOf(seq[0])], u = [f[1], -f[0]];
+  return { f, u, r0: u[0] > 0 ? 0 : u[0] < 0 ? N - 1 : rowOf(seq[0]), c0: u[1] > 0 ? 0 : u[1] < 0 ? N - 1 : colOf(seq[0]) };
+}
+function coordCell(fr, a, b) { const R = ptrIdx(a), C = ptrIdx(b); return R < 0 || C < 0 ? -1 : ix(fr.r0 + R * fr.u[0] + C * fr.f[0], fr.c0 + R * fr.u[1] + C * fr.f[1]); }
+function coordVal(seq, g) { const t = coordCell(coordFrame(seq), g[seq[0]], g[seq[1]]); return t < 0 ? null : g[t]; }
 /* Skyscraper count over cell indices seq of grid g (real digits); a hole is flat ground and a digit counts when it beats everything before it */
 function skyVal(seq, g) {
   let mx = SIGNED ? -Infinity : 0, c = 0;
@@ -1297,6 +1310,36 @@ function chkRooms(g, seq, T) {
   }
   return false;
 }
+/* Chained Rooms on a partial grid (g holds codes): is there a way to fill the cells the chain visits so it ends on digit T? */
+function chkChain(g, seq, T, h) {
+  const asm = new Array(N).fill(0), taken = new Set();
+  seq.forEach(i => { if (g[i]) taken.add(g[i]); });
+  const step = (pos, hop) => {
+    const known = g[seq[pos]], opts = known ? [known] : asm[pos] ? [asm[pos]] : PCODES.filter(c => !taken.has(c));
+    for (const c of opts) {
+      const fresh = !known && !asm[pos];
+      if (fresh) { asm[pos] = c; taken.add(c); }
+      let ok;
+      if (hop === h) ok = c - Z === T;
+      else { const i = ptrIdx(c - Z); ok = i >= 0 && step(i, hop + 1); }
+      if (fresh) { asm[pos] = 0; taken.delete(c); }
+      if (ok) return true;
+    }
+    return false;
+  };
+  return step(0, 0);
+}
+/* Coordinate Rooms on a partial grid: try the digits the first two cells could hold and read the cell they name */
+function chkCoord(g, seq, T) {
+  const fr = coordFrame(seq), A = g[seq[0]] ? [g[seq[0]]] : PCODES, B = g[seq[1]] ? [g[seq[1]]] : PCODES;
+  for (const a of A) for (const b of B) {
+    if (a === b) continue;
+    const t = coordCell(fr, a - Z, b - Z); if (t < 0) continue;
+    const c = t === seq[0] ? a : t === seq[1] ? b : g[t];
+    if (!c || c - Z === T) return true;
+  }
+  return false;
+}
 function chkArrow(g, cells) {
   const c = g[cells[0]] ? g[cells[0]] - Z : null, lo = PMIN, hi = PMAX; let s = 0, unk = 0;   // real digits
   for (let k = 1; k < cells.length; k++) { const v = g[cells[k]]; if (v) s += v - Z; else unk++; }
@@ -1479,6 +1522,7 @@ function regSumBounds(g, runs) {
 
 /* ---- outside clue value ranges (partial grids) and outside-line rules ---- */
 function clueRange(kind, seq, g) {
+  if (chainHops(kind) || kind === 'co') return null;   // Chained and Coordinate Rooms have no running range
   if (kind === 'oc' || kind === 'fc') { let c = 0, e = 0; for (const i of seq) { const v = g[i]; if (v) { if (cntHit(v - Z, kind)) c++; } else e++; } return [c, c + e]; }
   if (kind === 'ws') return wsRange(g, seq);
   if (kind === 'lk') {
@@ -1534,7 +1578,7 @@ function clueRange(kind, seq, g) {
   if (cnt === 0) return [1, Math.min(above, N)];
   return [cnt, cnt + Math.min(above, N - k)];
 }
-const LINE_RULES = ['thermo', 'whisper', 'renban', 'palindrome', 'between', 'arrow', 'regsum', 'parity', 'entropic', 'modular', 'zigzag'];
+const LINE_RULES = ['thermo', 'whisper', 'renban', 'palindrome', 'between', 'arrow', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'nline'];
 /* Two-line arrows: an arrow line may carry a second branch (ln.branch) leaving the same circle. Each branch
    separately sums to the circle's digit. A branch starts on a cell touching the circle (sides or corners),
    shares no cell with the first arrow, and never crosses it (diagonal steps that would form an X). */
@@ -1849,7 +1893,8 @@ function lineOK(types, v, complete, ctx) {
       else if (t === 'slow' && j > 0 && v[j] < v[j - 1]) return false;
       else if (t === 'nabner') { for (let a = 0; a < j; a++) if (Math.abs(v[a] - v[j]) < 2) return false; }
       else if (t === 'samepar' && j > 0 && ((v[j] + v[j - 1]) & 1) === 1) return false;
-      else if (t === 'compline' && j > 0 && v[j] + v[j - 1] !== 10) return false;
+      else if (t === 'nline') { const dg = v[j]; if (dg < 1 || dg > (Lt || DM)) return false; for (let a = 0; a < j; a++) if (v[a] === v[j]) return false; }
+      else if (t === 'compline' && j > 0 && v[j] + v[j - 1] !== PMIN + PMAX) return false;
       else if (t === 'darrow' && j > 0) {
         let sm = 0; for (let a = 1; a < j; a++) sm += v[a];
         if (Lt && j === Lt - 1) { if (Lt < 3 || sm !== v[0] + v[j]) return false; }
@@ -1884,7 +1929,8 @@ function lineOK(types, v, complete, ctx) {
     else if (t === 'slow') { for (let k = 0; k + 1 < n; k++) if (v[k] > v[k + 1]) return false; }
     else if (t === 'nabner') { for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (Math.abs(v[a] - v[b]) < 2) return false; }
     else if (t === 'samepar') { for (let k = 0; k + 1 < n; k++) if (((v[k] + v[k + 1]) & 1) === 1) return false; }
-    else if (t === 'compline') { for (let k = 0; k + 1 < n; k++) if (v[k] + v[k + 1] !== 10) return false; }
+    else if (t === 'nline') { const s = v.slice().sort((a, b) => a - b); for (let k = 0; k < n; k++) if (s[k] !== k + 1) return false; }
+    else if (t === 'compline') { for (let k = 0; k + 1 < n; k++) if (v[k] + v[k + 1] !== PMIN + PMAX) return false; }
     else if (t === 'darrow') { if (n < 3) return false; let sm = 0; for (let k = 1; k < n - 1; k++) sm += v[k]; if (sm !== v[0] + v[n - 1]) return false; }
     else if (t === 'zipper') { if (n % 2 === 0 || n < 3) return false; const m = (n - 1) >> 1; for (let k = 0; k < m; k++) if (v[k] + v[n - 1 - k] - 2 * Z !== v[m] - Z) return false; }
     else if (t === 'renban') { if (new Set(v).size !== n || Math.max(...v) - Math.min(...v) !== n - 1) return false; }
@@ -2266,7 +2312,7 @@ function compile(p) {
       continue;
     }
     for (const ty of lineTypes(ln)) {
-    why = { compline: 'complement line (neighbors add up to 10)', thermo: 'thermo line (digits increase)', whisper: 'German whisper line (neighbors differ by ' + wd + '+)', palindrome: 'palindrome line', renban: 'Renban line (consecutive digits)', between: 'between line', regsum: 'region-sum line', arrow: 'arrow (digits sum to the circle)', parity: 'parity line (neighbors alternate odd/even)', entropic: 'entropic line', zigzag: 'zigzag line (digits alternately rise and fall)', modular: 'modular line (every three consecutive cells hold one digit from each of 3/6, 1/4 and 2/5)', zipper: 'zipper line (each mirrored pair sums to the center digit)', darrow: 'double arrow (the two end digits sum to the cells between them)', slow: 'slow thermo (digits never decrease)', mountain: 'mountain line (digits rise to a peak, then fall)', gap: 'equal-gap line (neighbors always differ by the same amount)', pointing: 'pointing line (each digit is how many steps away the nearest larger digit is)', prodarrow: 'product arrow (the digits after the circle multiply to the circle)', zerosum: 'zero-sum line (the digits add up to 0)', sumgap: 'sum-gap line (neighbors differ by the circled digit)', turnline: 'turn line (each digit turns the line left, right or straight)', cloneline: 'clone line (matches its partner digit for digit)', tiedline: 'tied line (same digit sum as its partner)', nabner: 'Nabner line (no two digits on it are the same or consecutive)', lots: 'Greater Lots line (the circled digit counts the digits on the line that are larger than it)', esplit: 'Equal Split line (every segment between dots has the same sum)' }[ty] || (ty + ' line');
+    why = { nline: '1–N line (a line of N cells holds the digits 1 to N once each)', compline: 'complement line (neighbors add up to ' + (PMIN + PMAX) + ')', thermo: 'thermo line (digits increase)', whisper: 'German whisper line (neighbors differ by ' + wd + '+)', palindrome: 'palindrome line', renban: 'Renban line (consecutive digits)', between: 'between line', regsum: 'region-sum line', arrow: 'arrow (digits sum to the circle)', parity: 'parity line (neighbors alternate odd/even)', entropic: 'entropic line', zigzag: 'zigzag line (digits alternately rise and fall)', modular: 'modular line (every three consecutive cells hold one digit from each of 3/6, 1/4 and 2/5)', zipper: 'zipper line (each mirrored pair sums to the center digit)', darrow: 'double arrow (the two end digits sum to the cells between them)', slow: 'slow thermo (digits never decrease)', mountain: 'mountain line (digits rise to a peak, then fall)', gap: 'equal-gap line (neighbors always differ by the same amount)', pointing: 'pointing line (each digit is how many steps away the nearest larger digit is)', prodarrow: 'product arrow (the digits after the circle multiply to the circle)', zerosum: 'zero-sum line (the digits add up to 0)', sumgap: 'sum-gap line (neighbors differ by the circled digit)', turnline: 'turn line (each digit turns the line left, right or straight)', cloneline: 'clone line (matches its partner digit for digit)', tiedline: 'tied line (same digit sum as its partner)', nabner: 'Nabner line (no two digits on it are the same or consecutive)', lots: 'Greater Lots line (the circled digit counts the digits on the line that are larger than it)', esplit: 'Equal Split line (every segment between dots has the same sum)' }[ty] || (ty + ' line');
     if (ty === 'thermo') {
       for (let k = 0; k + 1 < L; k++) addBin(cs[k], cs[k + 1], (a, b) => a < b);
       for (let k = 0; k < L; k++) {
@@ -2343,8 +2389,10 @@ function compile(p) {
       if (L >= 3) addGroup(cs, g => chkGap(g, cs));
     } else if (ty === 'slow') {
       for (let k = 0; k + 1 < L; k++) addBin(cs[k], cs[k + 1], (a, b) => a <= b);
+    } else if (ty === 'nline') {
+      distinct(cs); cs.forEach(c => PCODES.forEach(cd => { const d = cd - Z; if (d < 1 || d > L) cand0[c] &= ~bit(cd); }));
     } else if (ty === 'compline') {
-      for (let k = 0; k + 1 < L; k++) addBin(cs[k], cs[k + 1], (x, y) => x + y === 10);
+      for (let k = 0; k + 1 < L; k++) addBin(cs[k], cs[k + 1], (x, y) => x + y - 2 * Z === PMIN + PMAX);
     } else if (ty === 'samepar') {
       for (let k = 0; k + 1 < L; k++) addBin(cs[k], cs[k + 1], (x, y) => ((x + y) & 1) === 0);
     } else if (ty === 'nabner') {
@@ -2548,6 +2596,8 @@ function compile(p) {
       else if (cl.kind === 'ms' && BIG) addGroup(seq, g => chkMissSum(g, seq, T + 3 * Z));
       else if (cl.kind === 'ab' && BIG) { seq.forEach(i => { cand0[i] &= ~bit(T + Z); }); addGroup(seq, g => !seq.some(i => g[i] === T + Z)); }
       else if (cl.kind === 'nr') addGroup(seq, g => chkRooms(g, seq, T));
+      else if (chainHops(cl.kind)) { const h = chainHops(cl.kind); addGroup(seq, g => chkChain(g, seq, T, h)); }
+      else if (cl.kind === 'co') { addGroup(Array.from({ length: NN }, (_, i) => i), g => chkCoord(g, seq, T)); groups[groups.length - 1].cells = seq.slice(0, 2); }
       else if (cl.kind === 'ws') addGroup(seq, g => chkWsOut(g, seq, T));
       else if (cl.kind === 'fr') addGroup(seq.slice(0, 3), g => chkFrame(g, seq, T));
       else if (cl.kind === 'th') addGroup(seq, g => chkThOut(g, seq, T));
@@ -3212,7 +3262,8 @@ function verify(p, g, sh) {
     else if (ty === 'zerosum') { if (L < 2 || v.reduce((a, b) => a + b, 0) !== 0) errs.push('Zero-sum line'); }
     else if (ty === 'sumgap') { if (L < 3 || !lineOK(['sumgap'], v.map(x => x + Z), true)) errs.push('Sum-gap line'); }
     else if (ty === 'nabner') { for (let a = 0; a < L; a++) for (let b = a + 1; b < L; b++) if (Math.abs(v[a] - v[b]) < 2) errs.push('Nabner'); }
-    else if (ty === 'compline') { for (let k = 0; k + 1 < L; k++) if (v[k] + v[k + 1] !== 10) errs.push('complement line'); }
+    else if (ty === 'nline') { const s = Array.from(v).sort((a, b) => a - b); if (s.some((x, k) => x !== k + 1)) errs.push('1-N line'); }
+    else if (ty === 'compline') { for (let k = 0; k + 1 < L; k++) if (v[k] + v[k + 1] !== PMIN + PMAX) errs.push('complement line'); }
     else if (ty === 'samepar') { for (let k = 0; k + 1 < L; k++) if (((v[k] + v[k + 1]) & 1) === 1) errs.push('same-parity line'); }
     else if (ty === 'darrow') { if (L >= 3) { let sm = 0; for (let k = 1; k < L - 1; k++) sm += v[k]; if (sm !== v[0] + v[L - 1]) errs.push('double arrow'); } }
     else if (ty === 'zipper') { if (L >= 3 && L % 2 === 1) { const m = (L - 1) >> 1; for (let k = 0; k < m; k++) if (v[k] + v[L - 1 - k] !== v[m]) errs.push('zipper'); } }
@@ -3295,6 +3346,10 @@ function verify(p, g, sh) {
         if (skyVal(seq, g) !== T) errs.push('sk');
       } else if (cl.kind === 'nr') {
         if (roomVal(v) !== T) errs.push('nr');
+      } else if (chainHops(cl.kind)) {
+        if (chainVal(v, chainHops(cl.kind)) !== T) errs.push(cl.kind);
+      } else if (cl.kind === 'co') {
+        if (coordVal(seq, g) !== T) errs.push('co');
       } else if (cl.kind === 'ws') {
         const w = wsVal(v);
         if (w === null || w !== T) errs.push('ws');
@@ -3334,6 +3389,8 @@ function outVal(kind, seq, g) {
     let s = 0; for (let k = Math.min(a, b) + 1; k < Math.max(a, b); k++) s += v[k]; return s;
   }
   if (kind === 'nr') return roomVal(v);
+  if (chainHops(kind)) return chainVal(v, chainHops(kind));
+  if (kind === 'co') return coordVal(seq, g);
   if (kind === 'ws') return wsVal(v);
   if (kind === 'oc' || kind === 'fc') return v.filter(d => cntHit(d, kind)).length;
   if (kind === 'fr') return v[0] + v[1] + v[2];
@@ -3496,9 +3553,157 @@ function conflicts(p, model, grid) {
   return bad;
 }
 
-const RING_LABEL = { oc: 'Odd count', fc: 'High-digit count', ms: 'Missing sum', ab: 'Absent digit', lxs: 'Little Killer + X-Sum + Sandwich', lxn: 'Little Killer + X-Sum + Numbered Rooms', lsn: 'Little Killer + Sandwich + Numbered Rooms', xsn: 'X-Sum + Sandwich + Numbered Rooms', ln: 'Numbered Rooms + Little Killer', xn: 'Numbered Rooms + X-Sum', sn: 'Numbered Rooms + Sandwich', lx: 'Little Killer + X-Sum', xw: 'X-Sum + Sandwich', ls: 'Little Killer + Sandwich', lk: 'Little Killer', xs: 'X-Sum', sw: 'Sandwich', sk: 'Skyscraper', nr: 'Numbered Rooms', ws: 'W-Sum', tu: 'Turtle route', fr: 'Frame sum', th: 'Thrown Sum', rs: 'Rossini' };
+const RING_LABEL = { nc2: 'Chained Rooms (2 hops)', nc3: 'Chained Rooms (3 hops)', co: 'Coordinate Rooms', oc: 'Odd count', fc: 'High-digit count', ms: 'Missing sum', ab: 'Absent digit', lxs: 'Little Killer + X-Sum + Sandwich', lxn: 'Little Killer + X-Sum + Numbered Rooms', lsn: 'Little Killer + Sandwich + Numbered Rooms', xsn: 'X-Sum + Sandwich + Numbered Rooms', ln: 'Numbered Rooms + Little Killer', xn: 'Numbered Rooms + X-Sum', sn: 'Numbered Rooms + Sandwich', lx: 'Little Killer + X-Sum', xw: 'X-Sum + Sandwich', ls: 'Little Killer + Sandwich', lk: 'Little Killer', xs: 'X-Sum', sw: 'Sandwich', sk: 'Skyscraper', nr: 'Numbered Rooms', ws: 'W-Sum', tu: 'Turtle route', fr: 'Frame sum', th: 'Thrown Sum', rs: 'Rossini' };
 
-root.SX = { wsVal, wsSel, locCol, isSigned: () => SIGNED, orthPairsW, chkThrow, chkSling, chkTurn, chkPos, chkPole, chkWsIn, chkWsOut, wsRange, nbr8, chkEcho, chkCrowd, chkSpin, spinRing, chkPk, pkRel, chkSumProd, chkLsSum, raysOf, chkLots, chkMountain, chkGap, chkLoc, isPrime, chkEvens, WINDOWS, chkDarrow, chkRange, hopRay, chkHop, N, NN, ALL, bit, EVEN, ODD, ix, rowOf, colOf, inGrid, pop, mulberry32, shuffle, pick, nbr4, nbr8, orthPairs,
+/* ---------------- Dynamic Fog ----------------
+   p.fog = { k: kinds hidden ('pair' dots/bars, 'cell' odd-even and other single-cell marks, 'given' starting digits, 'line' lines and cages),
+             c: cells clear at the start, l: { cell: [cells it clears] } }.
+   A clue shows once every cell it touches is clear. A correct digit (or a visible given) clears its own cell and the cells in its link list. */
+const FOG_KINDS = ['pair', 'cell', 'given', 'line'];
+function fogItems(p, kinds) {
+  const out = [], K = new Set(kinds);
+  if (K.has('pair')) (p.edges || []).forEach((e, i) => out.push({ f: 'edges', i, cells: [e.a, e.b] }));
+  if (K.has('cell')) {
+    (p.parity || []).forEach((v, i) => { if (v) out.push({ f: 'parity', i, cells: [i] }); });
+    for (const f of ['ext', 'hop', 'pk']) (p[f] || []).forEach((h, i) => out.push({ f, i, cells: [h.cell] }));
+  }
+  if (K.has('line')) {
+    const grp = {};
+    (p.lines || []).forEach((l, i) => { const it = { f: 'lines', i, cells: l.cells.slice() }; out.push(it); if ((l.type === 'cloneline' || l.type === 'tiedline') && l.pair != null) (grp[l.type + ':' + l.pair] = grp[l.type + ':' + l.pair] || []).push(it); });
+    Object.values(grp).forEach(g => { const u = Array.from(new Set([].concat(...g.map(it => it.cells)))); g.forEach(it => { it.cells = u; }); });
+    (p.cages || []).forEach((c, i) => out.push({ f: 'cages', i, cells: c.cells.slice() }));
+  }
+  return out;
+}
+/* which cells are clear and which digits the player knows, given the cells holding a correct digit (known: Map cell -> code) */
+function fogState(p, fog, known) {
+  const hid = fog.k.includes('given'), clear = new Set(fog.c || []), kn = new Set();
+  if (hasHoles(p)) for (const h of p.holes) clear.add(h);
+  for (let ch = true; ch;) {
+    ch = false;
+    for (let i = 0; i < NN; i++) {
+      if (kn.has(i)) continue;
+      if (known.has(i) || (p.givens[i] && (!hid || clear.has(i)))) {
+        kn.add(i); ch = true; clear.add(i);
+        for (const j of ((fog.l && fog.l[i]) || [])) clear.add(j);
+      }
+    }
+  }
+  return { clear, kn };
+}
+/* the puzzle as the player sees it: hidden clues removed, hidden givens blanked, correct digits entered */
+function fogView(p, fog, st, known) {
+  const q = clonePuzzle(p), hide = { edges: new Set(), parity: new Set(), ext: new Set(), hop: new Set(), pk: new Set(), lines: new Set(), cages: new Set() };
+  for (const it of fogItems(p, fog.k)) if (!it.cells.every(c => st.clear.has(c))) hide[it.f].add(it.i);
+  q.edges = (q.edges || []).filter((_, i) => !hide.edges.has(i));
+  hide.parity.forEach(i => { q.parity[i] = 0; });
+  for (const f of ['ext', 'hop', 'pk', 'lines', 'cages']) q[f] = (q[f] || []).filter((_, i) => !hide[f].has(i));
+  if (fog.k.includes('pair')) {   // "every pair is marked" needs the marks; the fog-limited solver ignores it, which only weakens it
+    q.opts.kropkiNeg = false; q.opts.xvNeg = false; q.opts.oppNeg = false;
+    if ((p.edges || []).some(e => e.t === 'cons')) q.opts.nonconsec = false;
+  }
+  if (fog.k.includes('given')) q.givens = q.givens.map((d, i) => st.clear.has(i) ? d : 0);
+  known.forEach((d, i) => { q.givens[i] = d; });
+  return q;
+}
+/* every cell whose digit follows from what the player can see; null when the view contradicts the solution */
+function fogForced(p, fog, known, o) {
+  o = o || {};
+  const st = fogState(p, fog, known), q = fogView(p, fog, st, known);
+  setDigits(q);
+  const m = compile(q), DIG = codeMax(q), mx = o.maxNodes || (DIG > 6 ? 4000 : 30000);
+  const r0 = solvePuzzle(q, { limit: 1, model: m, maxNodes: mx });
+  if (!r0.count) return r0.aborted ? [] : null;
+  const ok = new Array(NN).fill(0), mark = g => { for (let i = 0; i < NN; i++) ok[i] |= bit(g[i]); };
+  mark(r0.sols[0]);
+  const q2 = Object.assign({}, q, { givens: q.givens.slice() });
+  for (let i = 0; i < NN; i++) {
+    if (q.givens[i] || HOLE[i]) continue;
+    for (let d = 1; d <= DIG; d++) {
+      if (!(m.cand0[i] & bit(d)) || (ok[i] & bit(d))) continue;
+      q2.givens[i] = d;
+      const r = solvePuzzle(q2, { limit: 1, model: m, maxNodes: mx });
+      q2.givens[i] = 0;
+      if (r.count) mark(r.sols[0]); else if (r.aborted) ok[i] |= bit(d);
+    }
+  }
+  const out = [];
+  for (let i = 0; i < NN; i++) if (!q.givens[i] && !HOLE[i] && pop(ok[i]) === 1) out.push(i);
+  return out;
+}
+/* play a fog puzzle with a perfect fog-limited solver; ok when every digit is reached */
+function fogRun(p, fog, o) {
+  const known = new Map();
+  for (let rounds = 0; rounds < 200; rounds++) {
+    const f = fogForced(p, fog, known, o);
+    if (f === null) return { ok: false, why: 'contradiction' };
+    if (!f.length) break;
+    f.forEach(i => known.set(i, p.sol[i]));
+  }
+  const st = fogState(p, fog, known);
+  setDigits(p);
+  for (let i = 0; i < NN; i++) if (!HOLE[i] && !st.kn.has(i)) return { ok: false, why: 'stuck', left: NN - st.kn.size };
+  return { ok: true, known };
+}
+/* choose the starting clear cells and the reveal links so that fogRun always finishes */
+const NB4 = Array.from({ length: NN }, (_, i) => nbr4[i]);
+function fogDesignOnce(p, rng, kinds, deadline, o) {
+  if (p.cipher || usesShade(p) || !p.sol) return null;
+  setDigits(p);
+  const fog = { k: kinds.slice(), c: [], l: {} }, items = fogItems(p, kinds);
+  const cells = shuffle(Array.from({ length: NN }, (_, i) => i).filter(i => !HOLE[i]), rng).sort((a, b) => (p.givens[b] ? 1 : 0) - (p.givens[a] ? 1 : 0));
+  const known = new Map();
+  const seedScore = (st, y) => { let s = (p.givens[y] ? 3 : 0); for (const it of items) if (it.cells.includes(y)) { const need = it.cells.filter(c => c !== y), have = need.filter(c => st.clear.has(c)).length; s += need.length ? (have / need.length) ** 2 : 1; } for (const j of NB4[y]) if (st.clear.has(j)) s += 0.4; return s + rng() * 0.8; };
+  for (;;) {   // seed cells until the visible clues force a digit
+    if (Date.now() > deadline) return null;
+    const f = fogForced(p, fog, known, o);
+    if (f === null) return null;
+    if (f.length) break;
+    if (fog.c.length >= Math.floor(cells.length * 0.75)) return null;
+    const st = fogState(p, fog, known);
+    const cand = cells.filter(i => !st.clear.has(i)).map(i => [seedScore(st, i), i]).sort((a, b) => b[0] - a[0]);
+    if (!cand.length) return null;
+    fog.c.push(cand[0][1]);
+  }
+  for (let guard = 0; guard < 400; guard++) {
+    if (Date.now() > deadline) return null;
+    const st = fogState(p, fog, known);
+    if (cells.every(i => st.kn.has(i))) break;
+    const f = fogForced(p, fog, known, o);
+    if (f === null) return null;
+    if (f.length) { f.forEach(i => known.set(i, p.sol[i])); continue; }
+    // stuck: a known cell gains a link to a fogged cell, chosen so that a new digit becomes forced
+    const fogged = cells.filter(i => !st.clear.has(i));
+    if (!fogged.length) return null;
+    const score = y => { let s = (p.givens[y] && fog.k.includes('given')) ? 1 : 0; for (const it of items) if (it.cells.includes(y) && it.cells.every(c => c === y || st.clear.has(c))) s++; return s + rng() * 0.9; };
+    const order = fogged.map(y => [score(y), y]).sort((a, b) => b[0] - a[0]).map(a => a[1]);
+    let T = Array.from(st.kn).filter(i => !((fog.l[i] || []).length >= 3));
+    if (!T.length) T = Array.from(st.kn).filter(i => !((fog.l[i] || []).length >= 6));
+    if (!T.length) return null;
+    let done = false;
+    for (let t = 0; t < Math.min(order.length, NN > 36 ? 12 : 12) && !done; t++) {
+      const y = order[t], x = T[Math.floor(rng() * T.length)];
+      fog.l[x] = (fog.l[x] || []).concat(y);
+      const g = fogForced(p, fog, known, o);
+      if (g && g.length) done = true;
+      else { fog.l[x].pop(); if (!fog.l[x].length) delete fog.l[x]; }
+    }
+    if (!done) { const x = T[Math.floor(rng() * T.length)]; fog.l[x] = (fog.l[x] || []).concat(order[0]); }
+  }
+  const chk = fogRun(p, fog, o);
+  return chk.ok ? fog : null;
+}
+
+function fogDesign(p, rng, kinds, deadline, o) {   // a few tries; the one with the most fog at the start wins
+  let best = null;
+  for (let t = 0; t < 4 && Date.now() < deadline; t++) {
+    const f = fogDesignOnce(p, rng, kinds, deadline, o);
+    if (f && (!best || f.c.length < best.c.length)) best = f;
+    if (best && best.c.length <= Math.floor(NN * 0.4)) break;
+  }
+  return best;
+}
+root.SX = { FOG_KINDS, fogItems, fogState, fogView, fogForced, fogRun, fogDesign, chainVal, chainHops, coordVal, coordFrame, coordCell, chkChain, chkCoord, wsVal, wsSel, locCol, isSigned: () => SIGNED, orthPairsW, chkThrow, chkSling, chkTurn, chkPos, chkPole, chkWsIn, chkWsOut, wsRange, nbr8, chkEcho, chkCrowd, chkSpin, spinRing, chkPk, pkRel, chkSumProd, chkLsSum, raysOf, chkLots, chkMountain, chkGap, chkLoc, isPrime, chkEvens, WINDOWS, chkDarrow, chkRange, hopRay, chkHop, N, NN, ALL, bit, EVEN, ODD, ix, rowOf, colOf, inGrid, pop, mulberry32, shuffle, pick, nbr4, nbr8, orthPairs,
   stdRegions, quadRegions, digitsOf, maskOf, setDigits, getDM, getFAR, lsDiag, comboHalf, COMBO_HALVES, newPuzzle, usesShade, clueRange, outVal, escBoxes, chainR, sumRanges, regRuns, chkTurtle, chkTurtleD, chkHidden, countHidden, HID_MIN, tuDir, turtleCells, turnClassAt, turnOfDigit, linePartner, chkRegEsc, escCi, escD, regSumBounds, quadCells, chkQuad, verifyQuad, LINE_RULES, LINE_ALL, diagCross, branchOK, OL_RULES, olAllowed, OWN_LINE_RULES, esDots, esSegs, esDotSets, esAny, chkEsplit, chkZipper, lineTypes, grpOf, lineOK, lineFeasible, clonePuzzle, clueSeq, compile, solvePuzzle, verify, verifyShade, conflicts, shadeConflicts, RING_LABEL,
   getZ, minDig: () => PMIN, maxDig: () => PMAX, pool: () => PCODES.slice(), offsetOf, inPool, ptrIdx, xsVal, roomVal, skyVal, codeMax, hasHoles, isBig: () => BIG, isHole: i => !!HOLE[i], chkSix, chkRanks, chkCensus, chkMissSum, chkSum, chkXsum, chkSandwich, swSum, swEnds, chkSky, lookSayCode, chkLookSay, verifyLookSay, chkSumEsc, chkLookSayEsc, chkLineEsc };
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -3518,6 +3723,7 @@ const { N, NN, ix, rowOf, colOf, inGrid, nbr4, nbr8, orthPairs: orthPairs0, orth
 const qx = n => S.isBig() ? Math.ceil(n * 1.6) : n;
 const VARIANTS = [
   { k: 'diag', label: 'Diagonal', group: 'Grid rules' },
+  { k: 'fog', label: 'Dynamic Fog', group: 'Grid rules' },
   { k: 'antiknight', label: 'Anti-knight', group: 'Grid rules' },
   { k: 'antiking', label: 'Anti-king', group: 'Grid rules' },
   { k: 'disjoint', label: 'Disjoint groups', group: 'Grid rules' },
@@ -3558,6 +3764,8 @@ const VARIANTS = [
   { k: 'missum', label: 'Missing sums', group: 'Sums' },
   { k: 'absent', label: 'Absent digits', group: 'Sums' },
   { k: 'roomnumbers', label: 'Numbered Rooms', group: 'Sums' },
+  { k: 'chainrooms', label: 'Chained Rooms', group: 'Sums' },
+  { k: 'coordrooms', label: 'Coordinate Rooms', group: 'Sums' },
   { k: 'thermo', label: 'Thermo', group: 'Lines' },
   { k: 'slow', label: 'Slow thermo', group: 'Lines' },
   { k: 'mountain', label: 'Mountain lines', group: 'Lines' },
@@ -3569,6 +3777,7 @@ const VARIANTS = [
   { k: 'nabner', label: 'Nabner lines', group: 'Lines' },
   { k: 'samepar', label: 'Same-parity lines', group: 'Lines' },
   { k: 'complement', label: 'Complement lines', group: 'Lines' },
+  { k: 'oneton', label: '1–N lines', group: 'Lines' },
   { k: 'tenmirror', label: 'Ten mirror (180° turn)', group: 'Grid rules' },
   { k: 'tenmirrorh', label: 'Ten mirror (left–right)', group: 'Grid rules' },
   { k: 'tenmirrorv', label: 'Ten mirror (top–bottom)', group: 'Grid rules' },
@@ -3654,12 +3863,12 @@ const LABEL = {}; VARIANTS.forEach(v => LABEL[v.k] = v.label);
 
 const SHADE_WHISPER_DIFF = 3; // shaded-loop pairwise difference threshold (independent of the drawn whisper lines' whisperDiff)
 let orthPairs = orthPairs0;
-const MIN_KEEP = { freqcircle: 2, signpattern: 2, rankgiven: 3, hiddensign: 3, hiddenmag: 3, paritycage: 3, littlesandwich: 3, littlexsum: 3, xsumsandwich: 3, lscombo: 2, lxcombo: 2, xwcombo: 2, lncombo: 2, xncombo: 2, sncombo: 2, littlerooms: 3, xsumrooms: 3, sandwichrooms: 3, killer: 3, looksay: 3, product: 3, escape: 2, mysterycage: 3, thermo: 2, arrow: 1, evenodd: 4, consecutive: 2, kropki: 2, xv: 2, kropkin: 2, clone: 2, inequality: 4, extremes: 2, hop: 4, cmax: 4, bat: 2, range: 3, evens: 3, slow: 1, nabner: 1, mountain: 1, gap: 1, lots: 1, pointing: 1, prodarrow: 1, sumgap: 1, cloneline: 1, tiedline: 1, turnline: 1, tsnake: 2, hwhisper: 2, harrow: 2, hrenban: 2, hparity: 2, hentropic: 2, turtle: 2, turtleout: 2, esplit: 1, ksplit: 1, dualarrow: 1, locator: 3, prime: 2, far: 3, axia: 3, sling: 3, tsling: 2, ladder: 1, thrown: 4, echo: 4, crowd: 4, spin: 3, darrow: 1, zipper: 1, renban: 1,
-  whisper: 1, palindrome: 1, between: 1, littlekiller: 2, xsum: 2, wsum: 4, sandwich: 2, skyscraper: 2, roomnumbers: 2, nurikabe: 0, lssum: 3, sumprod: 3, caves: 0, cavecircle: 4, snake: 0, snakecount: 3, shadeline: 0, shaderenban: 0, yinyang: 0, regsum: 1, nonconsecutive: 0,
+const MIN_KEEP = { freqcircle: 2, signpattern: 2, rankgiven: 3, hiddensign: 3, hiddenmag: 3, paritycage: 3, littlesandwich: 3, littlexsum: 3, xsumsandwich: 3, lscombo: 2, lxcombo: 2, xwcombo: 2, lncombo: 2, xncombo: 2, sncombo: 2, littlerooms: 3, xsumrooms: 3, sandwichrooms: 3, killer: 3, looksay: 3, product: 3, escape: 2, mysterycage: 3, thermo: 2, arrow: 1, evenodd: 4, consecutive: 2, kropki: 2, xv: 2, kropkin: 2, clone: 2, inequality: 4, extremes: 2, hop: 4, cmax: 4, bat: 2, range: 3, evens: 3, slow: 1, nabner: 1, mountain: 1, gap: 1, lots: 1, pointing: 1, prodarrow: 1, sumgap: 1, cloneline: 1, tiedline: 1, turnline: 1, tsnake: 2, hwhisper: 2, harrow: 2, hrenban: 2, hparity: 2, hentropic: 2, turtle: 2, turtleout: 2, esplit: 1, ksplit: 1, dualarrow: 1, locator: 3, prime: 2, far: 3, axia: 3, sling: 3, tsling: 2, ladder: 1, oneton: 1, thrown: 4, echo: 4, crowd: 4, spin: 3, darrow: 1, zipper: 1, renban: 1,
+  whisper: 1, palindrome: 1, between: 1, littlekiller: 2, xsum: 2, wsum: 4, sandwich: 2, skyscraper: 2, roomnumbers: 2, chainrooms: 2, coordrooms: 2, nurikabe: 0, lssum: 3, sumprod: 3, caves: 0, cavecircle: 4, snake: 0, snakecount: 3, shadeline: 0, shaderenban: 0, yinyang: 0, regsum: 1, nonconsecutive: 0,
   frame: 2, oddcount: 1, highcount: 1, rossini: 2, outthrown: 2, outxsum: 1, outwsum: 3, 'outwsum-c': 0, outsandwich: 1, outsky: 1, outrooms: 1, 'outxsum-c': 0, 'outsandwich-c': 0, 'outsky-c': 0, 'outrooms-c': 0, quad: 2, parity: 1, entropic: 1, modular: 1, zigzag: 1, duality: 1 };
 /* the line-density feature's own variant keys (mirrors ui.js's COUNT_KEYS) - these get a density-aware
    floor during redundant-constraint pruning below, instead of always collapsing toward MIN_KEEP */
-const LINE_DENSITY_KEYS = new Set(['complement', 'zerosum', 'thermo', 'arrow', 'renban', 'whisper', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'duality', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'ksplit', 'dualarrow', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline']);
+const LINE_DENSITY_KEYS = new Set(['complement', 'oneton', 'zerosum', 'thermo', 'arrow', 'renban', 'whisper', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'duality', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'ksplit', 'dualarrow', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline']);
 
 function randomRegions(rng) {
   for (let attempt = 0; attempt < 800; attempt++) {
@@ -3743,6 +3952,15 @@ function clueValue(cl, sol) {
     return s;
   }
   if (cl.kind === 'nr') return S.roomVal(v);   // a 0 points at no room
+  if (S.chainHops(cl.kind)) {   // Chained Rooms: every pointer must name a cell, and no cell on the chain is a hole
+    const sq = clueSeq(cl); if (S.isHole(sq[0])) return null;
+    let d = v[0]; for (let k = 0; k < S.chainHops(cl.kind); k++) { const i = S.ptrIdx(d); if (i < 0 || S.isHole(sq[i])) return null; d = v[i]; }
+    return d;
+  }
+  if (cl.kind === 'co') {   // Coordinate Rooms: the first two digits must name a cell of the grid that is not a hole
+    const sq = clueSeq(cl); if (S.isHole(sq[0]) || S.isHole(sq[1])) return null;
+    const t = S.coordCell(S.coordFrame(sq), v[0], v[1]); return t < 0 || S.isHole(t) ? null : sol[t];
+  }
   if (cl.kind === 'ws') return S.wsVal(v);
   if (cl.kind === 'ms') return S.isBig() ? 45 - 9 * S.getZ() - v.reduce((a, b) => a + b, 0) : null;   // Quad Quattro: sum of the three digits the line leaves out
   if (cl.kind === 'ab') { if (!S.isBig()) return null; const miss = []; for (let d = S.minDig(); d <= S.maxDig(); d++) if (!v.includes(d)) miss.push(d); return miss[((cl.r + 1) * 5 + (cl.c + 1) * 3) % miss.length]; }
@@ -4333,10 +4551,26 @@ function sandwichShadeFixed(sol) {
   return sandwichShadeFixedLines(sol, all, all);
 }
 
-const _cf = new Map();
+const _cf = new Map(), _rf = new Map();
+/* a rule is redundant on a line of length L when every fill that satisfies the line's other rules already satisfies it (thermo + renban always alternate parity,
+   a thermo always satisfies a between line, ...); the answer is exhaustive over the digit pool, so it is cached per pool and offset */
+function impliedAt(rest, X, L, wd) {
+  const key = rest.join('+') + '>' + X + '|' + L + '|' + wd + '|' + S.getDM() + '|' + S.getZ();
+  if (_rf.has(key)) return _rf.get(key);
+  const DMv = S.getDM(), v = []; let nodes = 0, seen = 0, viol = false;
+  const rec = () => {
+    if (viol || nodes > 400000) return;
+    if (v.length === L) { const ctx = { wd, L }; if (S.lineOK(rest, v, true, ctx)) { seen++; if (!S.lineOK([X], v, true, ctx)) viol = true; } return; }
+    for (let d = 1; d <= DMv && !viol; d++) { v.push(d); nodes++; if (S.lineOK(rest, v, false, { wd, L })) rec(); v.pop(); }
+  };
+  rec();
+  const r = !viol && seen > 0 && nodes <= 400000;
+  _rf.set(key, r); return r;
+}
+function comboRedundantAt(types, L, wd) { if (types.includes('nline') && types.includes('thermo')) return types.length > 1; /* 1-N + thermo fixes every digit */ const core = types.filter(t => t !== 'regsum'); return core.length > 1 && core.some(x => impliedAt(core.filter(t => t !== x), x, L, wd)); }   // a region-sum rule needs the cells, so it is left out of the test
 function comboLens(types, wd) {
-  const key = types.join('+') + '|' + wd;
-  if (!_cf.has(key)) { const ls = []; for (let L = 3; L <= 7; L++) if (S.lineFeasible(types, L, wd)) ls.push(L); _cf.set(key, ls); }
+  const key = types.join('+') + '|' + wd + '|' + S.getDM() + '|' + S.getZ();
+  if (!_cf.has(key)) { const ls = []; for (let L = 3; L <= 7; L++) if (S.lineFeasible(types, L, wd) && !comboRedundantAt(types, L, wd)) ls.push(L); _cf.set(key, ls); }
   return _cf.get(key);
 }
 /* every set of 2..maxK allowed rules that has a valid fill on some line length 3-7 */
@@ -4376,6 +4610,7 @@ function sampleOutLines(kind, sol, rng, usedRing, max, dual, bias, pool) {
     if (vals.some(x => x == null || x !== x) || clueVals.some(x => x == null || x !== x)) continue;   // Quad Quattro: no clue value where the first digit is above 6
     const diff = kind === 'sk' || kind === 'ws' ? 3 : 5;
     if (!S.lineOK(types, vals.map(x => x + S.getZ()), true, { wd: diff, L })) continue;
+    if (types.length > 1 && comboRedundantAt(types, L, diff)) continue;   // one of the two rules already follows from the other
     cells.forEach(([r, c]) => usedRing.add(r + ',' + c));
     lines.push({ type, also: also.length ? also : undefined, kind, cells, vals, clueVals, diff: types.includes('whisper') ? diff : undefined });
   }
@@ -4595,7 +4830,7 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
       if (nb > 1 && !multiKinds.length) { if (wantBoxes) return false; nb = 1; }
       const pickedT = pick(escLineTypes, rng);
       // Duality / Dual arrows: the line carries two rules at once (Dual arrows: an arrow plus one more); Equal Split and Kropki split become 'esplit'
-      const comboPool = S.LINE_RULES.filter(r => r !== 'regsum');
+      const comboPool = S.LINE_RULES.filter(r => r !== 'regsum' && r !== 'nline');
       let types, type;
       if (pickedT === 'duality') { const a = pick(comboPool, rng); types = [a, pick(comboPool.filter(r => r !== a), rng)]; }
       else if (pickedT === 'dualarrow') types = ['arrow', pick(comboPool.filter(r => r !== 'arrow'), rng)];
@@ -4675,7 +4910,7 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
         const dch = pick(sets, rng), before = k => chainCell.slice(0, k).filter(x => x < 0).length;
         dCells = dch.map(k => k - before(k));
         if (pickedT === 'ksplit') kEdges = dch.map(k => ({ a: chainCell[k - 1], b: chainCell[k], t: kt(vals[k - 1], vals[k]) }));
-      } else if (!S.chkLineEsc(types, R, whisperDiff)) return false;
+      } else if (!S.chkLineEsc(types, R, whisperDiff) || (types.length > 1 && comboRedundantAt(types, L, whisperDiff))) return false;
       if (type === 'regsum') {
         const eseqs = bx.map(b => S.clueSeq(b));
         if (!S.chkRegEsc(sol, cells, bx, eseqs, regions)) return false;
@@ -4928,7 +5163,13 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
       finalOK: (v, cells) => S.lineOK(['turnline'], v.map(x => x + S.getZ()), true, { wd: wdv, cells }) })
       .forEach(cs => add('turnline', p => p.lines.push({ type: 'turnline', cells: cs.slice() }), lk('turnline')));
   }
-  if (V.has('complement')) {   // neighbors add up to 10, so the line alternates between a digit and its complement
+  if (V.has('oneton')) {   // a line of N cells holds the digits 1 to N, in any order
+    sampleLines(sol, rng, { lens: [2, 3, 3, 4, 4, 5, 6], minL: 2, maxL: 6, max: capOf('oneton', 5), attempts: 9000, lenBias, usedEndpoints, cellCross, lineKey: 'oneton',
+      prefixOK: (v, c, Lt) => S.lineOK(['nline'], v, false, { wd: wdv, L: Lt }),
+      finalOK: v => S.lineOK(['nline'], v, true, { wd: wdv }) })
+      .forEach(cs => add('oneton', p => p.lines.push({ type: 'nline', cells: cs.slice() }), lk('oneton')));
+  }
+  if (V.has('complement')) {   // neighbors add up to the lowest plus the highest digit (7 on 1-6, 10 on 1-9), so the line alternates between a digit and its complement
     sampleLines(sol, rng, { lens: [2, 3, 3, 4, 4, 5], minL: 2, maxL: 6, max: capOf('complement', 5), attempts: 9000, lenBias, usedEndpoints, cellCross, lineKey: 'complement',
       prefixOK: (v, c, Lt) => S.lineOK(['compline'], v, false, { wd: wdv, L: Lt }),
       finalOK: v => S.lineOK(['compline'], v, true, { wd: wdv }) })
@@ -4976,7 +5217,7 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
         const cb = pick(combos, rng), types = ['arrow', cb.x];
         const got = sampleLines(sol, rng, { lens: cb.lens, minL: 3, maxL: 7, max: 1, attempts: cb.x === 'palindrome' ? 20000 : 6000, lenBias, usedEndpoints, cellCross, lineKey: 'dualarrow:' + cb.x,
           prefixOK: (v, c, Lt) => S.lineOK(types, v.map(x => x + S.getZ()), false, { wd: wdv, L: Lt }),
-          finalOK: (v, cells) => S.lineOK(types, v.map(x => x + S.getZ()), true, { wd: wdv, cells }) && v[0] >= 3 });
+          finalOK: (v, cells) => !comboRedundantAt(types, v.length, wdv) && S.lineOK(types, v.map(x => x + S.getZ()), true, { wd: wdv, cells }) && v[0] >= 3 });
         if (got.length) {
           const cs = got[0], circle = cs[0]; let br = null;
           if (rng() < 1 / 3) {
@@ -5009,7 +5250,7 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
         const types = pick(combos, rng).types, cb = combos.find(c => c.types === types);
         const got = sampleLines(sol, rng, { lens: cb.lens, minL: 3, maxL: 7, max: 1, attempts: types.includes('palindrome') ? 20000 : 6000, lenBias, usedEndpoints, cellCross, lineKey: 'duality:' + types.join('+'),
           prefixOK: (v, c, Lt) => S.lineOK(types, v.map(x => x + S.getZ()), false, { wd: wdv, L: Lt }),
-          finalOK: (v, cells) => S.lineOK(types, v.map(x => x + S.getZ()), true, { wd: wdv, cells, regions, minRuns: 2, maxRuns: 4 }) && (!types.includes('arrow') || v[0] >= 3) && (!types.includes('regsum') || noRegionReentry(cells, regions)) });
+          finalOK: (v, cells) => !comboRedundantAt(types, v.length, wdv) && S.lineOK(types, v.map(x => x + S.getZ()), true, { wd: wdv, cells, regions, minRuns: 2, maxRuns: 4 }) && (!types.includes('arrow') || v[0] >= 3) && (!types.includes('regsum') || noRegionReentry(cells, regions)) });
         if (got.length) { const cs = got[0]; add('duality', p => p.lines.push({ type: types[0], also: types.slice(1), cells: cs.slice() }), lk('duality')); break; }
       }
     }
@@ -5082,7 +5323,7 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
       add(variant, p => p.clues.push(Object.assign({}, cl, { val })));
     }
   };
-  const nRing = ['littlekiller', 'xsum', 'wsum', 'sandwich', 'skyscraper', 'missum', 'absent', 'roomnumbers', 'frame', 'oddcount', 'highcount', 'rossini', 'outthrown', 'turtleout', 'littlesandwich', 'littlexsum', 'xsumsandwich', 'littlerooms', 'xsumrooms', 'sandwichrooms'].filter(k => V.has(k)).length || 1;
+  const nRing = ['littlekiller', 'xsum', 'wsum', 'sandwich', 'skyscraper', 'missum', 'absent', 'roomnumbers', 'chainrooms', 'coordrooms', 'frame', 'oddcount', 'highcount', 'rossini', 'outthrown', 'turtleout', 'littlesandwich', 'littlexsum', 'xsumsandwich', 'littlerooms', 'xsumrooms', 'sandwichrooms'].filter(k => V.has(k)).length || 1;
   let share = Math.max(3, Math.floor((28 - usedRing.size) / nRing));
   // keep room for the plain clue pools: mixed combos share about 8 outside boxes between them, plus at most 2 triples
   const nMixedPairs = COMBOS.filter(cb => !cb.triple && !(cb.only && V.has(cb.only)) && cb.mixed.every(k => V.has(k))).length;
@@ -5144,6 +5385,8 @@ function buildPool(V, sol, rng, neg, whisperDiff, regions, spec, sandwichTied) {
   if (V.has('missum')) ringPool('missum', 'ms', Math.min(10, share), ringSlots('ms'));
   if (V.has('absent')) ringPool('absent', 'ab', Math.min(10, share), ringSlots('ab'));
   if (V.has('roomnumbers')) ringPool('roomnumbers', 'nr', Math.min(10, share), ringSlots('nr'));
+  if (V.has('chainrooms')) ringPool('chainrooms', 'nc2', Math.min(10, share), shuffle(ringSlots('nc2').concat(ringSlots('nc3')), rng));
+  if (V.has('coordrooms')) ringPool('coordrooms', 'co', Math.min(8, share), ringSlots('co'));
   if (V.has('frame')) ringPool('frame', 'fr', Math.min(10, share), ringSlots('fr'));
   if (V.has('oddcount')) ringPool('oddcount', 'oc', Math.min(10, share), ringSlots('oc'));
   if (V.has('highcount')) ringPool('highcount', 'fc', Math.min(10, share), ringSlots('fc'));
@@ -5477,12 +5720,27 @@ function lookSayDomain(m, r) {
   };
   pair(1, r, ''); return out;
 }
+function setDomain(r) {   // every set of r digits a letter cage can hold, as ascending digit strings
+  const ds = S.pool().map(x => x - S.getZ()), out = [], go = (i, acc) => { if (acc.length === r) { out.push(acc.join('')); return; } for (let j = i; j < ds.length; j++) go(j + 1, acc.concat(ds[j])); };
+  go(0, []); return out;
+}
+const cipherTraitOK = (t, d) => t === 'odd' ? d % 2 === 1 : t === 'even' ? d % 2 === 0 : t === 'low' ? d <= 4 : t === 'high' ? d >= 5 : t === 'prime' ? [2, 3, 5, 7].includes(d) : true;
+/* a relation between letters: lt (a<b), sum (a=b+c), diff (|a-b|=n), dbl (a=2b); null while a letter in it is still unknown */
+const cipherRelHolds = (r, get) => {
+  const v = r.l.map(get); if (v.some(x => x == null)) return null;
+  return r.t === 'lt' ? v[0] < v[1] : r.t === 'sum' ? v[0] === v[1] + v[2] : r.t === 'diff' ? Math.abs(v[0] - v[1]) === r.n : r.t === 'dbl' ? v[0] === 2 * v[1] : true;
+};
 const parseLookSay = str => { const r = []; for (let i = 0; i + 1 < str.length; i += 2) r.push({ n: +str[i], d: +str[i + 1] }); return r; };
 function cipherClues(q) {
   S.setDigits(q);
   const Q = S.isBig(), out = [];
   q.cages.forEach((cg, k) => {
     if (cg.mystery || cg.type === 'mysterydigit') return;
+    if (cg.type === 'looksay' && cg.lcage && cg.runs && cg.runs.length) {   // letter cage: the cage holds exactly this set of digits, written as letters
+      out.push({ cage: true, ls: true, setc: true, dom: setDomain(cg.runs.length), v: cg.runs.map(x => x.d).sort((a, b) => a - b).join(''),
+        set: (c, v) => { const a = v == null || v === '' ? [] : Array.from(new Set(String(v).split('').map(Number))).sort((x, y) => x - y); c.cages[k].runs = a.map(d => ({ n: 1, d })); } });
+      return;
+    }
     if (cg.type === 'looksay') {
       if (cg.runs && cg.runs.length) {
         const m = cg.cells.length + S.escBoxes(cg).length;
@@ -5513,21 +5771,42 @@ function cipherClues(q) {
   return out;
 }
 const cipherWord = (v, key) => String(v).split('').map(ch => key[+ch]).join('');
+const CIPHER_KEYS = [['MONKEY BARS','playground equipment'],['CITY GARDEN','an urban plot'],['MAGIC WORDS','said before a trick'],['LUNCH BREAK','a midday pause'],['RUGBY FIELD','a sports pitch'],['TRICKY MAZE','a puzzle to wander through'],['BLOCK PARTY','a neighborhood event'],['JUICY MELON','a summer fruit'],['BLUE DRAGON','a fantasy creature'],['FLYING DUCK','a bird in motion'],['BLACK HORSE','a dark steed'],['BLUE SPRING','water rising from the ground'],['BOLD PIRATE','a daring sea robber'],['BRAVE PILOT','an aviator with courage'],['BRIGHT LAMP','a source of light'],['BROWN FIELD','plowed or autumn land'],['BUSY MARKET','a crowded place to shop'],['CALM FOREST','a peaceful woodland'],['COLD STREAM','chilly flowing water'],['COLD WINTER','a season of frost'],['COZY GARDEN','a snug outdoor spot'],['DARK JUNGLE','a dense overgrown forest'],['DUSTY PIANO','an instrument left alone'],['DUSTY RANCH','a dry cattle farm'],['EARLY MUSIC','old-time tunes'],['FANCY HOTEL','a luxury stay'],['FRESH PAINT','a sign that says do not touch'],['GOLDEN CITY','a legendary place of riches'],['GOLDEN FISH','a pet in a bowl'],['GOLDEN STAR','a teacher\'s reward'],['GRAND HOTEL','a famous lodging'],['HEAVY CROWN','the burden of ruling'],['HEAVY STORM','rough weather'],['HEAVY TRUCK','a big hauler'],['JUICY GRAPE','a vineyard fruit'],['LONG JACKET','a coat that reaches the knees'],['MAGIC TOWER','a wizard\'s home'],['NOBLE GUARD','a royal protector'],['PINK CASTLE','a fairy-tale home'],['PINK FLOWER','a spring bloom'],['QUIET RANCH','a calm farm'],['RAINY CLOUD','a bringer of showers'],['ROYAL MUSIC','court melodies'],['RUSTY WAGON','an old farm cart'],['SHINY PEARL','a gem from an oyster'],['SILVER BOAT','a gleaming vessel'],['SLOW DANCER','a waltzer'],['SMOKY CABIN','a fireplace retreat'],['SMOKY TRAIN','a steam locomotive'],['SNOWY FIELD','white farmland in winter'],['STORMY WAVE','a big ocean swell'],['TINY FLOWER','a small bloom'],['WARM JUNGLE','a humid rainforest'],['WILD MONKEY','a free primate'],['WILD STREAM','a rushing river'],['WINDY COAST','a breezy shore'],['WISE DRAGON','a legendary sage beast']];
+const EXT_WORDS = 'ABLE ABOUT ABOVE ACID ACORN ACTOR ADAPT ADMIT ADOPT ADULT AFTER AGAIN AGED AGENT AGREE AHEAD ALARM ALBUM ALERT ALIEN ALIGN ALIVE ALLOW ALONE ALONG ALSO ALTER AMBER AMEND ANGEL ANGER ANGLE ANGRY ANKLE APPLE APPLY ARCH AREA ARENA ARGUE ARISE ARMOR ARMY AROMA ARROW ASIDE ASSET ATLAS ATOM AUDIO AUNT AVID AVOID AWAKE AWARD AWARE AXLE BACK BADGE BAKE BAKER BAKERY BAND BANK BARK BARN BASE BASIC BASIN BASKET BATCH BATH BEACH BEACON BEAM BEAR BEARD BEAST BEAT BEGIN BEING BELL BELLY BELT BENCH BEND BERRY BEST BIKE BIRD BIRTH BISHOP BITE BLACK BLADE BLAME BLANK BLANKET BLAST BLAZE BLEAK BLEND BLESS BLIND BLOCK BLOND BLOOM BLOSSOM BLOWN BLUE BOARD BOAST BOAT BOLD BOLT BONE BONUS BOOK BOOM BOOST BOOT BOOTH BORN BOSS BOUND BOWL BRAIN BRAKE BRAND BRAVE BREAD BREAK BREED BRICK BRIDE BRIDGE BRIEF BRING BROAD BROKE BROOK BROOM BROWN BRUSH BUILD BUILT BULB BULK BUNCH BURN BURST BUSH BUTTER BUTTON BUYER CABIN CABLE CACTUS CAFE CAKE CALM CAMEL CAMERA CAMP CANAL CANDLE CANDY CANOE CANYON CAPE CARD CARE CARPET CARRY CART CARVE CASE CASH CAST CASTLE CATCH CATTLE CAUSE CAVE CEDAR CELL CHAIN CHAIR CHALK CHAMP CHAPEL CHARM CHART CHARTS CHASE CHEAP CHECK CHEEK CHEER CHERRY CHESS CHEST CHIEF CHILD CHILL CHIN CHIP CHORD CIRCUS CITY CIVIC CLAIM CLAM CLAP CLASH CLASS CLAW CLAY CLEAN CLEAR CLERK CLICK CLIFF CLIMB CLIP CLOCK CLOSE CLOTH CLOUD CLOVER CLOWN CLUB COACH COAL COAST COAT CODE COFFEE COIL COIN COLD COLOR COLUMN COMB COMIC CONE COOK COOL COPE COPPER CORAL CORD CORE CORN CORNER COST COTTON COUCH COULD COUNT COURT COVE COVER CRAB CRACK CRADLE CRAFT CRANE CRASH CRAWL CRAZY CREAM CREEK CREST CREW CRISP CROP CROSS CROWD CROWN CRUMB CRUSH CRYSTAL CUBE CULT CURL CURVE CYCLE DAILY DAIRY DAISY DAME DAMP DANCE DANCER DARK DART DASH DATA DAWN DEAL DEAR DEATH DEBUT DECAY DECK DEEP DEER DELAY DELTA DENSE DEPTH DESERT DESK DIAL DIARY DICE DIET DINNER DIRTY DISH DITCH DIVE DIZZY DOCK DODGE DOLLAR DOME DONKEY DONOR DOOR DOSE DOUBT DOUGH DOWN DOZEN DRAFT DRAG DRAGON DRAIN DRAMA DRANK DRAPE DRAW DRAWER DREAM DRESS DRIED DRIFT DRILL DRINK DRIP DRIVE DROP DROWN DRUM DUCK DUNE DUSK DUST DUTY EACH EAGER EAGLE EARLY EARN EARTH EAST EASY ECHO EDGE EIGHT ELBOW ELDER ELECT ELEVEN ELITE EMPTY ENEMY ENGINE ENJOY ENTER ENTRY EQUAL ERROR ESSAY EVENT EVERY EXACT EXIST EXIT EXTRA FABLE FABRIC FACE FACT FADE FAINT FAIR FAIRY FAITH FALCON FALL FALSE FAME FANCY FARM FARMER FAST FATAL FATE FEAR FEAST FEED FEEL FENCE FERN FERRY FEVER FIBER FIELD FIFTH FIFTY FIGHT FILE FILL FILM FINAL FIND FINE FINGER FIRE FIRM FIRST FISH FIST FLAG FLAME FLASH FLAT FLEET FLESH FLEX FLIP FLOAT FLOCK FLOOD FLOOR FLOUR FLOW FLOWER FLUID FLUSH FOAM FOCUS FOLD FOLK FOND FONT FOOD FORCE FOREST FORGE FORK FORM FORT FORTH FORTY FORUM FOUND FRAME FRANK FRESH FRONT FROST FROZEN FRUIT FUEL FULL FUND FUNNY GAIN GAME GARDEN GARLIC GATE GAUGE GEAR GHOST GIANT GIFT GILD GINGER GIST GIVEN GLAD GLASS GLEAM GLIDER GLOBE GLORY GLOVE GLOW GLUE GOAL GOLD GOLDEN GOLF GOWN GRAB GRACE GRADE GRAIN GRAND GRANT GRAPE GRAPH GRASP GRASS GRAY GREAT GREEN GREET GRID GRIEF GRILL GRIN GRIP GROOM GROSS GROUP GROVE GROW GUARD GUESS GUEST GUIDE GUITAR GULF GUST HABIT HAIL HALF HALL HAMMER HAND HANG HAPPY HARBOR HARD HARP HARSH HASH HASTE HATE HAVEN HAZE HEAL HEAP HEAR HEART HEAT HEAVY HEDGE HEEL HELL HELLO HELMET HELP HENCE HERB HERO HIDE HIGH HILL HINGE HINT HOCKEY HOLD HOLE HOME HONEY HONOR HOOD HOOK HOPE HORN HORSE HOST HOTEL HOUR HOUSE HUGE HULL HUMAN HUMOR HUNT HURRY HURT ICON IDEA IDEAL IMAGE IMPLY INCH INDEX INNER INPUT IRON IRONY ISLAND ISLE ITEM IVORY JACKET JADE JAIL JAZZ JELLY JEWEL JOIN JOINT JOKE JUDGE JUICE JUMP JUNGLE JURY KARMA KAYAK KEEN KEEP KELP KEPT KETTLE KICK KIND KING KITE KITTEN KNIFE KNIT KNOB KNOCK KNOW LABEL LABOR LACE LACK LADDER LADEN LAKE LAMB LAMP LAND LANE LANTERN LARGE LARK LASER LASH LAST LATE LATER LAUGH LAUNCH LAWN LAYER LAZY LEAD LEAF LEAN LEAP LEARN LEASE LEAST LEAVE LEGAL LEMON LENS LESSON LETTER LEVEL LEVER LIFE LIFT LIGHT LIKE LILY LIMB LIME LIMIT LINE LINEN LINK LION LIST LIVE LIVER LIZARD LOAD LOAF LOAN LOCAL LOCK LODGE LOFT LOGIC LONE LONG LOOK LOOM LOOP LOOSE LORD LOSE LOUD LOVE LOVER LOWER LOYAL LUCK LUCKY LUMBER LUNAR LUNCH LUNG LURE MADE MAGIC MAGNET MAIL MAIN MAJOR MAKE MALE MALL MALT MANE MANY MAPLE MARBLE MARCH MARE MARK MARKET MARSH MASH MASK MASS MAST MATCH MATE MAYOR MAZE MEADOW MEAL MEAN MEANT MEAT MEDAL MEDIA MELON MELT MEMO MEND MENU MERCY MERGE MERIT MESH METAL METER MIGHT MILD MILE MILK MILL MIND MINE MINOR MINT MINUS MIRROR MIST MODE MODEL MOLD MONEY MONKEY MONTH MOON MORAL MOSS MOTH MOTHER MOTOR MOUNT MOUSE MOUTH MOVIE MUCH MUFFIN MUSIC MUST NAIL NAME NAPKIN NAVY NEAR NEAT NECK NEEDLE NERVE NEST NEVER NEWLY NEWS NEXT NICE NICKEL NIGHT NINE NOBLE NODE NOISE NONE NOON NORM NORTH NOSE NOTE NOUN NOVEL NUMBER NURSE OATH OBEY OCEAN OFFER OFTEN OLIVE OMIT ONCE ONION ONLY OPEN OPERA ORAL ORANGE ORBIT ORDER ORGAN OTHER OUGHT OUTER OVEN OWNER OYSTER PACE PACK PACKET PAGE PAID PAIL PAIN PAINT PAIR PALACE PALM PANEL PAPER PARCEL PARK PART PARTY PASS PAST PASTA PATCH PATH PAUSE PEACE PEAK PEAR PEARL PEDAL PEEL PEER PENNY PEPPER PEST PHASE PHONE PHOTO PIANO PICK PIECE PIER PILE PILLOW PILOT PINCH PINE PINK PIPE PITCH PIZZA PLACE PLAIN PLAN PLANE PLANET PLANT PLATE PLAY PLAZA PLEAD PLOT PLUM POCKET POEM POET POINT POLAR POLE POND POOL PORCH PORT POSE POST POTATO POUND POUR POWER PRAY PRESS PRICE PRIDE PRIME PRINT PRIOR PRIZE PROOF PROUD PROVE PULL PULSE PUMP PUNCH PUPIL PURE PUSH PUZZLE QUEEN QUEST QUICK QUIET QUILT QUIT QUOTE RABBIT RACE RACK RADAR RADIO RAFT RAGE RAIL RAIN RAISE RALLY RANCH RANGE RANK RAPID RARE RASH RATE RATIO RAZE REACH REACT READ READY REAL REALM REAP REAR REBEL REFER REIGN RELAX RELY RENT REPLY REST RIBBON RICE RICH RIDE RIDER RIDGE RIGHT RIGID RING RIOT RISE RISK RISKY RIVAL RIVER ROAD ROAM ROAR ROAST ROBE ROBIN ROBOT ROCK ROCKET ROCKY ROLE ROLL ROOF ROOM ROOT ROPE ROSE ROUGH ROUND ROUTE ROYAL RUIN RULE RURAL RUSH RUST SADDLE SAFE SAGE SAIL SAINT SALAD SALMON SALT SAME SAND SANE SANG SAUCE SAVE SCALE SCENE SCENT SCHOOL SCOPE SCORE SCOUT SCREW SEAL SEAT SEED SEEK SEIZE SELF SELL SEND SENSE SERVE SEVEN SHADE SHADOW SHAKE SHALL SHAPE SHARE SHARK SHARP SHED SHEEP SHEET SHELF SHELL SHIFT SHINE SHIP SHIRT SHOCK SHOP SHORE SHORT SHOUT SHOW SHOWN SHRUG SHUT SICK SIDE SIGHT SIGMA SIGN SILK SILLY SILVER SIMPLE SINCE SING SINK SITE SIXTH SIZE SKETCH SKILL SKIP SKIRT SLAB SLAM SLAP SLATE SLEEP SLICE SLIDE SLIM SLIP SLOPE SLOW SMALL SMART SMILE SMOKE SNAKE SNAP SNOW SOAP SOCK SOFT SOIL SOLD SOLE SOLID SOLVE SOME SONG SOON SORRY SORT SOUL SOUND SOUP SOUTH SPACE SPARE SPARK SPEAK SPEED SPELL SPEND SPICE SPIDER SPIKE SPIN SPINE SPOKE SPORT SPOT SPRAY SPRING SQUAD SQUARE STACK STAFF STAGE STAIR STAKE STAMP STAND STAR STARE START STATE STATUE STAY STEAK STEAM STEEL STEEP STEER STEM STEP STICK STIFF STILL STIR STOCK STONE STOOD STOP STORE STORM STORY STOVE STRAP STRAW STREAM STRIP STUCK STUDY STUFF STYLE SUCH SUGAR SUIT SUITE SUMMER SUNNY SUNSET SUPER SURE SWAMP SWAN SWEAR SWEAT SWEEP SWEET SWIFT SWIM SWING SWORD SYMBOL SYSTEM TABLE TABLET TAIL TAKE TALE TALK TALL TANK TAPE TASK TASTE TEACH TEAM TEAR TELL TEMPLE TEMPO TENT TENTH TERM TEST TEXT THANK THEME THERE THICK THIN THING THINK THIRD THOSE THREAD THREE THROW THUMB TICKET TIDE TIDY TIGER TIGHT TILE TILL TIME TIMER TINY TIRE TIRED TITLE TOAST TODAY TOIL TOLD TOLL TOMATO TOMB TONE TOOL TOOTH TOPIC TORCH TOTAL TOUCH TOUGH TOUR TOWEL TOWER TOWN TOXIC TRACE TRACK TRADE TRAIL TRAIN TRAIT TRAP TRASH TRAY TREAT TREE TREND TRIAL TRIBE TRICK TRIM TRIP TROOP TRUCK TRUE TRULY TRUNK TRUST TRUTH TUBE TUCK TULIP TUNE TUNNEL TURN TURTLE TWICE TWIN TWIST TYPE ULTRA UNCLE UNDER UNION UNIT UNITE UNITY UNTIL UPON UPPER UPSET URBAN URGE USAGE USED USER USUAL VAIN VALID VALLEY VALUE VALVE VAPOR VASE VAST VAULT VELVET VERB VERSE VERY VEST VIDEO VIEW VIGOR VINE VINYL VIRUS VISIT VITAL VIVID VOCAL VOICE VOID VOTE VOTER WADE WAGE WAGON WAIST WAIT WAKE WALK WALL WANT WARM WARN WASH WASTE WATCH WATER WAVE WEAK WEAR WEARY WEAVE WEDGE WEED WEEK WEIGH WEIRD WELL WEST WHALE WHAT WHEAT WHEEL WHEN WHERE WHICH WHILE WHIP WHOLE WHOSE WIDE WIDEN WIDOW WIDTH WIFE WILD WILL WIND WINDOW WINE WING WINTER WIPE WIRE WISE WISH WITCH WIZARD WOLF WOMAN WOOD WOOL WORD WORK WORLD WORN WORRY WORTH WOULD WOUND WRAP WRIST WRITE WRONG YACHT YARD YARN YEAR YELL YELLOW YOUNG YOUTH ZEBRA ZERO ZONE'.split(' ');
 function cipherCount(q, cap, maxNodes, until) {
   const key = q.cipher.key, hints = (q.cipher.hints) || {};
+  // lettered givens: cell -> true digit, shown as that digit's letter; the cell is empty in q and is filled in once its letter is decoded
+  const lgs = Object.keys(q.cipher.lg || {}).map(i => ({ i: +i, L: key[q.cipher.lg[i]] })).filter(x => !/\d/.test(x.L));
+  const lgL = new Set(lgs.map(x => x.L)), ZZ = S.offsetOf(q), traits = q.cipher.traits || {}, rels = q.cipher.rels || [];
   const cl = cipherClues(q).map(c => Object.assign(c, { word: cipherWord(c.v, key) }));
+  // letters that only the grid cells or the relations use still need a digit: give each its own one-letter pseudo clue
+  { const inW = new Set(); cl.forEach(c => c.word.split('').forEach(ch => inW.add(ch)));
+    const ex = new Set(lgL); rels.forEach(r => r.l.forEach(L => ex.add(L)));
+    ex.forEach(L => { if (!inW.has(L) && !/\d/.test(L) && !(L in hints)) cl.push({ word: L, dom: rangeDomain(0, 9), v: 0, set: () => {} }); }); }
   const assign = Object.assign({}, hints), used = new Set(Object.values(hints));
   // digits that are NOT disguised appear as themselves in key; they are fixed from the start
   for (let d = 0; d <= 9; d++) if (/\d/.test(key[d])) { assign[key[d]] = d; used.add(d); }
   let found = 0, work = 0, bail = false;
-  const decode = c => { if (c.ls) { let t = ''; for (const ch of c.word) { if (!(ch in assign)) return null; t += assign[ch]; } return t; } let n = 0; for (const ch of c.word) { if (!(ch in assign)) return null; n = n * 10 + assign[ch]; } return n; };
+  const decode = c => { if (c.setc) { const a = []; for (const ch of c.word) { if (!(ch in assign)) return null; a.push(assign[ch]); } return a.sort((x, y) => x - y).join(''); } if (c.ls) { let t = ''; for (const ch of c.word) { if (!(ch in assign)) return null; t += assign[ch]; } return t; } let n = 0; for (const ch of c.word) { if (!(ch in assign)) return null; n = n * 10 + assign[ch]; } return n; };
   const relaxed = () => {
     const c2 = JSON.parse(JSON.stringify(q));
     cl.forEach(c => { const n = decode(c); c.set(c2, n == null ? (c.cage ? null : '') : n); });
+    for (const x of lgs) if (x.L in assign) { const cd = assign[x.L] + ZZ; if (!S.inPool(c2, cd)) return null; c2.givens[x.i] = cd; }
     return c2;
   };
   // can this clue still read as some number its kind allows, given the letters fixed so far?
   const compat = c => {
+    if (c.setc) {
+      for (const ds of c.dom) {
+        if (ds.length !== c.word.length) continue;
+        const have = new Set(ds.split('').map(Number)), cov = new Set(); let ok = true, un = 0;
+        for (const ch of c.word) { if (ch in assign) { if (!have.has(assign[ch])) { ok = false; break; } cov.add(assign[ch]); } else un++; }
+        if (!ok) continue;
+        const rest = Array.from(have).filter(d => !cov.has(d));
+        if (rest.length === un && rest.every(d => !used.has(d))) return true;
+      }
+      return false;
+    }
     for (const v of c.dom) {
       const ds = String(v); if (ds.length !== c.word.length) continue;
       const loc = {}; let ok = true;
@@ -5548,7 +5827,8 @@ function cipherCount(q, cap, maxNodes, until) {
     let best = null, bestN = 99;
     for (const c of cl) { const un = new Set(c.word.split('').filter(ch => !(ch in assign))).size; if (un > 0 && un < bestN) { best = c; bestN = un; } }
     if (!best) {
-      const r = solvePuzzle(relaxed(), { limit: cap - found, maxNodes: maxNodes || 60000 });
+      const rq = relaxed(); if (!rq) return;
+      const r = solvePuzzle(rq, { limit: cap - found, maxNodes: maxNodes || 60000 });
       if (r.aborted) { bail = true; found = cap; return; }
       found += r.count; return;
     }
@@ -5556,10 +5836,10 @@ function cipherCount(q, cap, maxNodes, until) {
     for (let d = 0; d <= 9; d++) {
       if (used.has(d)) continue;
       assign[ch] = d; used.add(d);
-      let ok = cl.every(leadOK) && cl.every(compat);
+      let ok = (!traits[ch] || cipherTraitOK(traits[ch], d)) && rels.every(r => cipherRelHolds(r, L => assign[L]) !== false) && cl.every(leadOK) && cl.every(compat);
       if (ok) {
-        const newly = cl.some(c => c.word.includes(ch) && decode(c) != null);
-        if (newly) { if (++work > 4000) { bail = true; } else { const fr = solvePuzzle(relaxed(), { limit: 1, maxNodes: 20000 }); ok = fr.count > 0 || fr.aborted; } }
+        const newly = lgL.has(ch) || cl.some(c => c.word.includes(ch) && decode(c) != null);
+        if (newly) { if (++work > 4000) { bail = true; } else { const rq = relaxed(); if (!rq) ok = false; else { const fr = solvePuzzle(rq, { limit: 1, maxNodes: 20000 }); ok = fr.count > 0 || fr.aborted; } } }
       }
       if (ok && !bail) dfs();
       delete assign[ch]; used.delete(d);
@@ -5569,7 +5849,31 @@ function cipherCount(q, cap, maxNodes, until) {
   dfs();
   return bail ? cap : found;
 }
-root.SX.lookSayDomain = lookSayDomain; root.SX.cipherCount = cipherCount; root.SX.cipherClues = cipherClues; root.SX.cipherWord = cipherWord;
+/* Extraction finale: marked cells, numbered in reading order, whose solved digits read through the key spell a word.
+   Returns { cells, word } or null. The marked cells form a king-move chain when one exists, else any cells with the right digits. */
+function findExtract(sol, key, holes, rng) {
+  const NNc = sol.length, W6 = Math.round(Math.sqrt(NNc)), hs = new Set(holes || []), by = {};
+  for (let i = 0; i < NNc; i++) { const d = sol[i]; if (hs.has(i) || !(d >= 0 && d <= 9)) continue; (by[key[d]] = by[key[d]] || []).push(i); }
+  const fits = w => { const n = {}; for (const ch of w) n[ch] = (n[ch] || 0) + 1; return Object.keys(n).every(ch => by[ch] && by[ch].length >= n[ch]); };
+  const near = (a, b) => Math.abs(((a / W6) | 0) - ((b / W6) | 0)) <= 1 && Math.abs(a % W6 - b % W6) <= 1;
+  for (const w of shuffle(EXT_WORDS.filter(fits), rng)) {
+    let nodes = 0;
+    const go = (k, path) => {
+      if (k === w.length) return path.slice();
+      if (++nodes > 4000) return null;
+      for (const c of shuffle(by[w[k]].slice(), rng)) {
+        if (path.includes(c) || (k && !near(path[k - 1], c))) continue;
+        path.push(c); const r = go(k + 1, path); path.pop(); if (r) return r;
+      }
+      return null;
+    };
+    let cells = go(0, []);
+    if (!cells) { const used = new Set(); cells = []; for (const ch of w) { const c = by[ch].find(x => !used.has(x)); used.add(c); cells.push(c); } }
+    return { cells, word: w };
+  }
+  return null;
+}
+root.SX.lookSayDomain = lookSayDomain; root.SX.cipherCount = cipherCount; root.SX.cipherClues = cipherClues; root.SX.cipherWord = cipherWord; root.SX.cipherTraitOK = cipherTraitOK; root.SX.cipherRelHolds = cipherRelHolds; root.SX.CIPHER_KEYS = CIPHER_KEYS;
 
 function assemble(base, items, givens, sol) {
   const p = clonePuzzle(base);
@@ -5810,12 +6114,24 @@ function tryGenerate(V, diff, rng, deadline, spec) {
   let cipherKey = null, lset = null;
   const build = () => { const q = assemble(base, items.filter(it => inc.has(it)), givens, sol); if (cipherKey) q.cipher = { key: cipherKey }; return q; };
   // a cipher puzzle needs a unique grid even when the numbers are known, which is cheap to rule out first
+  // Word key: the ten letters are a 10-letter word with no repeated letter, and a letter's position in it is its digit.
+  // The player gets a short theme hint instead of pinned letters. Extraction: marked cells that spell a word through that key.
+  const wordMode = !!(cipherK && spec.cipherWord), wantExt = !!(wordMode && spec.cipherExtract);
+  let keyTheme = null, keyPhrase = null, extPlan = null;
   if (cipherK) {
-    const dset = recurring(assemble(base, items, givens, sol));
-    if (!dset.size) return null;
-    const ld = items.linkDigits || new Set();
-    lset = new Set(shuffle(Array.from(dset), rng).sort((a, b) => (ld.has(b) ? 1 : 0) - (ld.has(a) ? 1 : 0)).slice(0, cipherK));   // digits that link a cage to a clue are disguised first
-    cipherKey = keyFrom(lset);
+    if (wordMode) {
+      const okey = shuffle(CIPHER_KEYS.slice(), rng);
+      let chosen = null;
+      for (const kt of okey) { if (!wantExt) { chosen = kt; break; } const ex = findExtract(sol, kt[0].replace(/ /g, ''), base.holes, rng); if (ex) { chosen = kt; extPlan = ex; break; } }
+      if (!chosen) return null;
+      cipherKey = chosen[0].replace(/ /g, ''); keyPhrase = chosen[0]; keyTheme = chosen[1]; lset = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    } else {
+      const dset = recurring(assemble(base, items, givens, sol));
+      if (!dset.size) return null;
+      const ld = items.linkDigits || new Set();
+      lset = new Set(shuffle(Array.from(dset), rng).sort((a, b) => (ld.has(b) ? 1 : 0) - (ld.has(a) ? 1 : 0)).slice(0, cipherK));   // digits that link a cage to a clue are disguised first
+      cipherKey = keyFrom(lset);
+    }
   }
   const uniq = (q, n) => cipherKey ? (isUnique(q, n) && cipherCount(q, 2, n, deadline + 1500) === 1) : isUnique(q, n);
 
@@ -5859,7 +6175,7 @@ function tryGenerate(V, diff, rng, deadline, spec) {
     const removable = shuffle(items.filter(it => !it.locked), rng);
     // cipher puzzles trim less, so that more digits keep recurring across clues
     let budget = (diff === 'easy' || cipherKey) ? Math.floor(removable.length * 0.4) : 1e9;
-    const repeatOK = () => { if (!cipherKey) return true; const n = digitClues(build()); return Array.from(lset).every(d => n[d] >= 2); };
+    const repeatOK = () => { if (!cipherKey || wordMode) return true; const n = digitClues(build()); return Array.from(lset).every(d => n[d] >= 2); };
     for (const it of removable) {
       if (budget <= 0 || Date.now() > deadline) break;
       const cnt = items.filter(x => x.variant === it.variant && inc.has(x)).length;
@@ -5884,7 +6200,10 @@ function tryGenerate(V, diff, rng, deadline, spec) {
     if (cand) inc.add(cand);
   }
   const p = build();
-  if (cipherKey) {
+  if (cipherKey && wordMode) {
+    if (!cipherClues(p).length) return null;
+    p.cipher = { key: cipherKey, word: true, phrase: keyPhrase, hint: keyTheme };
+  } else if (cipherKey) {
     if (!cipherClues(p).length) return null;
     // the letters that matter are the chosen digits that actually occur in the final clues; top the
     // count back up from other digits that do occur (only when the puzzle stays uniquely solvable)
@@ -5899,6 +6218,78 @@ function tryGenerate(V, diff, rng, deadline, spec) {
     cipherKey = keyFrom(new Set(act));
     p.cipher = { key: cipherKey };
   }
+  if (p.cipher && (spec.cipherGivens || spec.cipherCells)) {
+    // Lettered givens: some givens are written as the letter of their digit and the cell starts empty. Each one is kept only
+    // while the grid and the letters are still jointly unique.
+    const Zc = S.offsetOf(p), lw = new Set(); cipherClues(p).forEach(c => cipherWord(c.v, p.cipher.key).split('').forEach(ch => lw.add(ch)));
+    const cand = shuffle(Array.from(givens).filter(i => p.givens[i] && !/\d/.test(p.cipher.key[p.givens[i] - Zc]) && ((spec.cipherCells && wordMode) || lw.has(p.cipher.key[p.givens[i] - Zc]))), rng);
+    const tgt = (spec.cipherCells && wordMode) ? givens.size : Math.max(1, Math.ceil(givens.size / 2)), lg = {};
+    for (const i of cand) {
+      if (Object.keys(lg).length >= tgt || Date.now() > deadline + 3000) break;
+      const keep = p.givens[i], dg = keep - Zc; p.givens[i] = 0; p.cipher.lg = Object.assign({}, lg, { [i]: dg });
+      if (cipherCount(p, 2, 50000, deadline + 3500) === 1) lg[i] = dg; else p.givens[i] = keep;
+    }
+    if (Object.keys(lg).length) p.cipher.lg = lg; else delete p.cipher.lg;
+  }
+  if (p.cipher && (spec.cipherTraits || spec.cipherRels || spec.cipherSetCages || (wordMode && spec.cipherReveal))) {
+    const key = p.cipher.key, Zc = S.offsetOf(p), W6 = Math.round(Math.sqrt(NN)), dOf = L => key.indexOf(L);
+    const letterPool = () => { const w = new Set(); cipherClues(p).forEach(c => cipherWord(c.v, key).split('').forEach(ch => w.add(ch))); Object.values(p.cipher.lg || {}).forEach(d => w.add(key[d])); return Array.from(w).filter(ch => !/\d/.test(ch)); };
+    // letter cages: a few new 2-3 cell cages in free cells whose digits are all different, shown only as the letters of those digits
+    if (spec.cipherSetCages) {
+      const taken = new Set(); p.cages.forEach(cg => cg.cells.forEach(i => taken.add(i)));
+      const hs = new Set(base.holes || []), want = 2 + (rng() < 0.5 ? 1 : 0); let made = 0;
+      for (const st of shuffle([...Array(NN).keys()].filter(i => !taken.has(i) && !hs.has(i)), rng)) {
+        if (made >= want || Date.now() > deadline + 3000) break;
+        if (taken.has(st)) continue;
+        const sz = 2 + (rng() < 0.5 ? 1 : 0), cells = [st];
+        while (cells.length < sz) {
+          const nb = []; cells.forEach(c => { const r = (c / W6) | 0, cc = c % W6; [[r - 1, cc], [r + 1, cc], [r, cc - 1], [r, cc + 1]].forEach(([a, b]) => { if (a >= 0 && a < W6 && b >= 0 && b < W6) { const j = a * W6 + b; if (!taken.has(j) && !hs.has(j) && !cells.includes(j)) nb.push(j); } }); });
+          if (!nb.length) break; cells.push(pick(nb, rng));
+        }
+        if (cells.length < 2) continue;
+        const ds = cells.map(i => sol[i]);
+        if (new Set(ds).size !== ds.length || ds.some(d => !(d >= 0 && d <= 9) || /\d/.test(key[d]))) continue;
+        const cg = { cells: cells.slice().sort((a, b) => a - b), type: 'looksay', runs: ds.slice().sort((a, b) => a - b).map(d => ({ n: 1, d })), lcage: true };
+        p.cages.push(cg);
+        if (cipherCount(p, 2, 50000, deadline + 3500) === 1) { cells.forEach(i => taken.add(i)); made++; } else p.cages.pop();
+      }
+    }
+    // phrase blanks: a few letters of the phrase are shown in place, which pins them (the other extras then use the remaining letters)
+    if (wordMode && spec.cipherReveal) {
+      const h = {}; shuffle(letterPool(), rng).slice(0, 3).forEach(L => { h[L] = dOf(L); });
+      if (Object.keys(h).length) p.cipher.hints = h;
+    }
+    const freeLetters = () => letterPool().filter(L => !(L in (p.cipher.hints || {})));
+    // letter traits: a few letters come with odd / even / low / high / prime
+    if (spec.cipherTraits) {
+      const tr = {}, lp = shuffle(freeLetters(), rng).slice(0, 3);
+      lp.forEach(L => { const d = dOf(L), opts = ['odd', 'even', 'low', 'high', 'prime'].filter(t => cipherTraitOK(t, d)); tr[L] = pick(opts, rng); });
+      if (Object.keys(tr).length) p.cipher.traits = tr;
+    }
+    // letter relations between the letters the clues and cells use
+    if (spec.cipherRels) {
+      const lp = freeLetters(), cand = [];
+      lp.forEach(a => lp.forEach(b => {
+        if (a === b) return;
+        const da = dOf(a), db = dOf(b);
+        if (da < db) cand.push({ t: 'lt', l: [a, b] });
+        if (da > db && Math.abs(da - db) <= 4 && a < b) cand.push({ t: 'diff', l: [a, b], n: da - db });
+        if (db >= 1 && da === 2 * db) cand.push({ t: 'dbl', l: [a, b] });
+        lp.forEach(c => { if (c !== a && c !== b && b < c && db >= 1 && dOf(c) >= 1 && da === db + dOf(c)) cand.push({ t: 'sum', l: [a, b, c] }); });
+      }));
+      const chosen = [], seen = new Set();
+      shuffle(cand, rng).sort((x, y) => (x.t === 'lt' ? 1 : 0) - (y.t === 'lt' ? 1 : 0)).forEach(r => { if (chosen.length < 3 && !seen.has(r.t)) { seen.add(r.t); chosen.push(r); } });
+      if (chosen.length) p.cipher.rels = chosen;
+    }
+    // the extras now carry part of the load: try dropping plain givens again
+    const gcount = () => p.givens.filter(x => x).length + Object.keys(p.cipher.lg || {}).length;
+    for (const gi of shuffle([...Array(NN).keys()].filter(i => p.givens[i]), rng)) {
+      if (gcount() <= floorG || Date.now() > deadline + 3000) break;
+      const keep = p.givens[gi]; p.givens[gi] = 0;
+      if (cipherCount(p, 2, 50000, deadline + 3500) !== 1) p.givens[gi] = keep;
+    }
+  }
+  if (p.cipher && wordMode && extPlan) p.cipher.ex = extPlan;
   p.sol = sol.slice();
   p.ssol = ssol ? ssol.slice() : null;
   const labels = [];
@@ -5963,6 +6354,12 @@ function generate(spec, seed, budgetMs) {
   const diff = spec.difficulty || 'medium';
   for (let attempt = 0; attempt < 400 && Date.now() < deadline; attempt++) {
     const p = tryGenerate(V, diff, rng, deadline, spec);
+    if (p && V.has('fog')) {   // Dynamic Fog: hide clues behind fog and choose which correct digits clear it
+      const kinds = (Array.isArray(spec.fogKinds) ? spec.fogKinds : S.FOG_KINDS).filter(k => S.FOG_KINDS.includes(k));
+      const fog = S.fogDesign(p, rng, kinds, deadline);
+      if (!fog) continue;
+      p.fog = fog; return p;
+    }
     if (p) return p;
   }
   return null;
@@ -6362,12 +6759,12 @@ const app = {
   model: null, solInfo: null, play: null, drag: null, paint: 0, showConflicts: true, autoClear: true,
   genSel: new Set(['littlekiller', 'xsum']), genGrid: 'std', genDiff: 'medium', whisperDiff: 4, busy: false,
   paintCol: 1, selMark: -1, selQuad: -1, olType: 'thermo', olKind: 'xs', olDiff: 5,
-  extras: [], olExtras: [], olGen: null, selLine: -1, dualRules: new Set(X.LINE_RULES), dualMax: 3, genDensity: 'normal', genLenBias: 'normal', genCounts: {}, cipherK: 10,
+  extras: [], olExtras: [], olGen: null, selLine: -1, dualRules: new Set(X.LINE_RULES), dualMax: 3, genDensity: 'normal', genLenBias: 'normal', genCounts: {}, genNeg: {}, fogKinds: new Set(X.FOG_KINDS), cipherK: 10,
   assist: { on: false, level: 2, cur: null, C: null, sig: '', auto: false, timer: null }
 };
-const RULE_LABEL = { compline: 'Complement line', turnline: 'Turn line', cloneline: 'Clone line', tiedline: 'Tied line', pointing: 'Pointing', prodarrow: 'Product arrow', sumgap: 'Sum-gap', zerosum: 'Zero-sum line', esplit: 'Equal Split', lots: 'Greater Lots', zipper: 'Zipper', darrow: 'Double arrow', slow: 'Slow thermo', nabner: 'Nabner', samepar: 'Same-parity', mountain: 'Mountain', gap: 'Equal-gap', thermo: 'Thermo', whisper: 'Whisper', renban: 'Renban', palindrome: 'Palindrome', between: 'Between', arrow: 'Arrow', regsum: 'Region sum', parity: 'Parity', entropic: 'Entropic', modular: 'Modular', zigzag: 'Zigzag' };
+const RULE_LABEL = { nline: '1–N line', compline: 'Complement line', turnline: 'Turn line', cloneline: 'Clone line', tiedline: 'Tied line', pointing: 'Pointing', prodarrow: 'Product arrow', sumgap: 'Sum-gap', zerosum: 'Zero-sum line', esplit: 'Equal Split', lots: 'Greater Lots', zipper: 'Zipper', darrow: 'Double arrow', slow: 'Slow thermo', nabner: 'Nabner', samepar: 'Same-parity', mountain: 'Mountain', gap: 'Equal-gap', thermo: 'Thermo', whisper: 'Whisper', renban: 'Renban', palindrome: 'Palindrome', between: 'Between', arrow: 'Arrow', regsum: 'Region sum', parity: 'Parity', entropic: 'Entropic', modular: 'Modular', zigzag: 'Zigzag' };
 const SOLO_LINES = ['compline', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum']; // line rules that stand alone (never layered with another rule)
-const COUNT_KEYS = ['complement', 'thermo', 'arrow', 'renban', 'whisper', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'duality', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum'];
+const COUNT_KEYS = ['complement', 'oneton', 'thermo', 'arrow', 'renban', 'whisper', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'duality', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum'];
 const PAL = ['Clear', 'Shade', 'Land', 'Red', 'Amber', 'Green', 'Blue', 'Purple', 'Teal'];
 
 /* ---------- puzzle helpers ---------- */
@@ -6471,7 +6868,7 @@ function normalize(o) {
   p.axia = Array.from(new Set(((o && o.axia) || []).filter(i => Number.isInteger(i) && i >= 0 && i < NN))).sort((a, b) => a - b);
   p.loc = Array.from(new Set(((o && o.loc) || []).filter(i => Number.isInteger(i) && i >= 0 && i < NN))).sort((a, b) => a - b);
   const okLs = c => Number.isInteger(c.r) && Number.isInteger(c.c) && ((c.r === -1 || c.r === N) !== (c.c === -1 || c.c === N)) && Math.abs(c.dr) === 1 && Math.abs(c.dc) === 1 && inCell(c.r + c.dr, c.c + c.dc) && X.clueSeq({ kind: 'lk', r: c.r, c: c.c, dr: c.dr, dc: c.dc }).length >= 1;
-  p.clues = ((o && o.clues) || []).filter(c => ['lk', 'ls', 'lx', 'xw', 'ln', 'xn', 'sn', 'lxs', 'lxn', 'lsn', 'xsn', 'xs', 'ws', 'sw', 'sk', 'nr', 'fr', 'th', 'rs', 'tu', 'ms', 'ab', 'oc', 'fc'].includes(c.kind) && (!['ms', 'ab'].includes(c.kind) || p.quad) && (!['oc', 'fc'].includes(c.kind) || p.t30) && (c.kind !== 'fr' || !is9(p) || p.t30) && (!ARROW_COMBO.includes(c.kind) || okLs(c)) && (!PLAIN_COMBO.includes(c.kind) || ((c.r === -1 || c.r === N) !== (c.c === -1 || c.c === N))) && (c.kind !== 'rs' || c.val === 1 || c.val === 2) && (c.kind !== 'tu' || (Number.isInteger(+c.val) && +c.val >= 3 && +c.val <= 9)));
+  p.clues = ((o && o.clues) || []).filter(c => ['lk', 'ls', 'lx', 'xw', 'ln', 'xn', 'sn', 'lxs', 'lxn', 'lsn', 'xsn', 'xs', 'ws', 'sw', 'sk', 'nr', 'nc2', 'nc3', 'co', 'fr', 'th', 'rs', 'tu', 'ms', 'ab', 'oc', 'fc'].includes(c.kind) && (!['ms', 'ab'].includes(c.kind) || p.quad) && (!['oc', 'fc'].includes(c.kind) || p.t30) && (c.kind !== 'fr' || !is9(p) || p.t30) && (!ARROW_COMBO.includes(c.kind) || okLs(c)) && (!PLAIN_COMBO.includes(c.kind) || ((c.r === -1 || c.r === N) !== (c.c === -1 || c.c === N))) && (c.kind !== 'rs' || c.val === 1 || c.val === 2) && (c.kind !== 'tu' || (Number.isInteger(+c.val) && +c.val >= 3 && +c.val <= 9)));
   const okRing = ([r, c]) => Number.isInteger(r) && Number.isInteger(c) && ((r === -1 || r === N) !== (c === -1 || c === N)) && r >= -1 && r <= N && c >= -1 && c <= N;
   X.setDigits(p);   // olAllowed depends on the digit set
   p.olines = ((o && o.olines) || []).filter(l => l && X.olAllowed(l.type, l.kind) && ['xs', 'ws', 'sw', 'sk', 'nr'].includes(l.kind) && Array.isArray(l.cells) && l.cells.length >= 2 && l.cells.every(okRing));
@@ -6508,15 +6905,36 @@ function normalize(o) {
   if (o && o.cipher && typeof o.cipher.key === 'string' && o.cipher.key.length === 10 && new Set(o.cipher.key).size === 10) {
     p.cipher = { key: o.cipher.key };
     if (o.cipher.hints && typeof o.cipher.hints === 'object') p.cipher.hints = o.cipher.hints;
+    if (o.cipher.word === true && /^[A-Z]{10}$/.test(o.cipher.key)) { p.cipher.word = true; if (typeof o.cipher.phrase === 'string' && /^[A-Z]+( [A-Z]+){0,2}$/.test(o.cipher.phrase) && o.cipher.phrase.replace(/ /g, '') === o.cipher.key) p.cipher.phrase = o.cipher.phrase; if (typeof o.cipher.hint === 'string') p.cipher.hint = o.cipher.hint.slice(0, 80); }
+    if (o.cipher.lg && typeof o.cipher.lg === 'object') {   // lettered givens: cell -> its true digit, shown as that digit's letter; the cell itself starts empty
+      const lg = {};
+      Object.keys(o.cipher.lg).forEach(k => { const i = +k, d = o.cipher.lg[k]; if (Number.isInteger(i) && i >= 0 && i < NN && Number.isInteger(d) && d >= 0 && d <= 9 && !/\d/.test(o.cipher.key[d])) { lg[i] = d; p.givens[i] = 0; } });
+      if (Object.keys(lg).length) p.cipher.lg = lg;
+    }
+    if (o.cipher.traits && typeof o.cipher.traits === 'object') {
+      const tr = {}; Object.keys(o.cipher.traits).forEach(L => { if (o.cipher.key.includes(L) && !/\d/.test(L) && ['odd', 'even', 'low', 'high', 'prime'].includes(o.cipher.traits[L])) tr[L] = o.cipher.traits[L]; });
+      if (Object.keys(tr).length) p.cipher.traits = tr;
+    }
+    if (Array.isArray(o.cipher.rels)) {
+      const need = { lt: 2, sum: 3, diff: 2, dbl: 2 }, rl = o.cipher.rels.filter(r => r && need[r.t] === (Array.isArray(r.l) ? r.l.length : -1) && r.l.every(L => typeof L === 'string' && !/\d/.test(L) && o.cipher.key.includes(L)) && (r.t !== 'diff' || (Number.isInteger(r.n) && r.n >= 1 && r.n <= 9))).slice(0, 4).map(r => r.t === 'diff' ? { t: r.t, l: r.l.slice(), n: r.n } : { t: r.t, l: r.l.slice() });
+      if (rl.length) p.cipher.rels = rl;
+    }
+    if (o.cipher.ex && Array.isArray(o.cipher.ex.cells) && typeof o.cipher.ex.word === 'string' && o.cipher.ex.cells.length === o.cipher.ex.word.length && o.cipher.ex.cells.every((i, k, a) => Number.isInteger(i) && i >= 0 && i < NN && a.indexOf(i) === k))
+      p.cipher.ex = { cells: o.cipher.ex.cells.slice(), word: o.cipher.ex.word.toUpperCase() };
   }
   { const sn = o && o.sn, ok6 = a => Array.isArray(a) && a.length === NN / 6 ? a.map(v => { v = Math.floor(+v); return v >= 0 && v <= 6 ? v : -1; }) : null;
     p.sn = sn && ok6(sn.r) && ok6(sn.c) ? { r: ok6(sn.r), c: ok6(sn.c) } : null; }
+  { const f = o && o.fog, ok = c => Number.isInteger(c) && c >= 0 && c < NN;   // Dynamic Fog: kinds hidden, starting clear cells, reveal links
+    if (f && Array.isArray(f.k) && Array.isArray(f.c) && !p.cipher) {
+      const l = {}; Object.keys(f.l || {}).forEach(i => { if (ok(+i) && Array.isArray(f.l[i])) { const a = f.l[i].filter(ok); if (a.length) l[+i] = a; } });
+      p.fog = { k: X.FOG_KINDS.filter(x => f.k.includes(x)), c: Array.from(new Set(f.c.filter(ok))), l };
+    } else delete p.fog; }
   p.title = String((o && o.title) || ''); p.sol = Array.isArray(o && o.sol) && o.sol.length === NN ? o.sol : null;
   p.meta = (o && o.meta) || null;
   return p;
 }
 const hashOpts = o => { const q = Object.assign({}, o); if (!q.windows) delete q.windows; if (!q.balanced) delete q.balanced; if (!q.pole) delete q.pole; if (!q.twofive) delete q.twofive; if (!q.caves) delete q.caves; if (!q.snake) delete q.snake; return q; };
-const hashOf = p => JSON.stringify([p.wrap, p.hid, p.sgn, p.regions, p.givens, hashOpts(p.opts), p.cages, p.lines, p.edges, p.parity, p.clues, p.marks, p.mval, p.fq, p.tm, p.mw, p.paint, p.olines, p.quads, p.cipher || null].concat(p.s9 ? [['s9', p.ranks || null, p.census || null]] : [], p.t30 ? [['t30']] : [], p.zero ? [['zero']] : [], p.signed ? [['signed']] : [], p.holes ? [['holes', p.holes]] : [], p.ext && p.ext.length ? [p.ext] : [], p.cc && p.cc.length ? [['cc', p.cc]] : [], p.clones && p.clones.length ? [p.clones] : [], p.hop && p.hop.length ? [['hop', p.hop]] : [], p.pk && p.pk.length ? [['pk', p.pk]] : [], p.echo && p.echo.length ? [['echo', p.echo]] : [], p.wsum && p.wsum.length ? [['wsum', p.wsum]] : [], p.sling && p.sling.length ? [['sling', p.sling]] : [], p.tsling && p.tsling.length ? [['tsling', p.tsling]] : [], p.throw && p.throw.length ? [['throw', p.throw]] : [], p.axia && p.axia.length ? [['axia', p.axia]] : [], p.turtle && p.turtle.length ? [['turtle', p.turtle]] : [], p.tsnake && p.tsnake.length ? [['tsnake', p.tsnake]] : [], p.crowd && p.crowd.length ? [['crowd', p.crowd]] : [], p.spin && p.spin.length ? [['spin', p.spin]] : [], p.cmax && p.cmax.length ? [['cmax', p.cmax]] : [], p.bat && p.bat.length ? [['bat', p.bat]] : [], p.loc && p.loc.length ? [['loc', p.loc]] : [], p.sn ? [['sn', p.sn]] : []).concat(is9(p) ? ['quad'] : []));
+const hashOf = p => JSON.stringify([p.fog, p.wrap, p.hid, p.sgn, p.regions, p.givens, hashOpts(p.opts), p.cages, p.lines, p.edges, p.parity, p.clues, p.marks, p.mval, p.fq, p.tm, p.mw, p.paint, p.olines, p.quads, p.cipher || null].concat(p.s9 ? [['s9', p.ranks || null, p.census || null]] : [], p.t30 ? [['t30']] : [], p.zero ? [['zero']] : [], p.signed ? [['signed']] : [], p.holes ? [['holes', p.holes]] : [], p.ext && p.ext.length ? [p.ext] : [], p.cc && p.cc.length ? [['cc', p.cc]] : [], p.clones && p.clones.length ? [p.clones] : [], p.hop && p.hop.length ? [['hop', p.hop]] : [], p.pk && p.pk.length ? [['pk', p.pk]] : [], p.echo && p.echo.length ? [['echo', p.echo]] : [], p.wsum && p.wsum.length ? [['wsum', p.wsum]] : [], p.sling && p.sling.length ? [['sling', p.sling]] : [], p.tsling && p.tsling.length ? [['tsling', p.tsling]] : [], p.throw && p.throw.length ? [['throw', p.throw]] : [], p.axia && p.axia.length ? [['axia', p.axia]] : [], p.turtle && p.turtle.length ? [['turtle', p.turtle]] : [], p.tsnake && p.tsnake.length ? [['tsnake', p.tsnake]] : [], p.crowd && p.crowd.length ? [['crowd', p.crowd]] : [], p.spin && p.spin.length ? [['spin', p.spin]] : [], p.cmax && p.cmax.length ? [['cmax', p.cmax]] : [], p.bat && p.bat.length ? [['bat', p.bat]] : [], p.loc && p.loc.length ? [['loc', p.loc]] : [], p.sn ? [['sn', p.sn]] : []).concat(is9(p) ? ['quad'] : []));
 const isStd = p => p.regions.every((v, i) => v === X.stdRegions()[i]);
 const getModel = () => app.model || (app.model = X.compile(app.puzzle));
 function getSol() {
@@ -6530,9 +6948,25 @@ function getSol() {
 const zOf = p => X.offsetOf(p);
 const fmtD = v => v < 0 ? '\u2212' + (-v) : String(v);   // a digit as shown (true minus sign)
 const isHoleCell = i => !!(app.puzzle && app.puzzle.holes && app.puzzle.holes.includes(i));
-function effGrid() {
-  const p = app.puzzle, P = app.play, g = new Int8Array(NN);
-  for (let i = 0; i < NN; i++) g[i] = p.givens[i] || (P ? P.vals[i] : 0);
+/* Dynamic Fog: what the player can see right now. Null when there is no fog, while editing, and once the puzzle is solved or revealed. */
+function fogCtx() {
+  const p = app.puzzle, P = app.play;
+  if (!p || !p.fog || !P || app.tab === 'edit' || P.solved || P.showSol || P.revealed || !Array.isArray(p.sol)) return null;
+  const known = new Map(); for (let i = 0; i < NN; i++) if (P.vals[i] && P.vals[i] === p.sol[i]) known.set(i, p.sol[i]);
+  const key = p.fog.k.join() + '|' + Array.from(known.keys()).join();
+  if (app.fogC && app.fogC.p === p && app.fogC.key === key) return app.fogC;
+  const st = X.fogState(p, p.fog, known), hide = { edges: new Set(), parity: new Set(), ext: new Set(), hop: new Set(), pk: new Set(), lines: new Set(), cages: new Set() };
+  for (const it of X.fogItems(p, p.fog.k)) if (!it.cells.every(c => st.clear.has(c))) hide[it.f].add(it.i);
+  const hg = p.fog.k.includes('given'), v = Object.assign({}, p, { parity: p.parity.map((x, i) => hide.parity.has(i) ? 0 : x), givens: p.givens.map((d, i) => hg && !st.clear.has(i) ? 0 : d) });
+  for (const f of ['edges', 'ext', 'hop', 'pk', 'lines', 'cages']) v[f] = (p[f] || []).filter((_, i) => !hide[f].has(i));
+  const q = X.fogView(p, p.fog, st, new Map()), m = X.compile(q);   // the rules the player can see, for conflict highlighting
+  X.setDigits(p);
+  return app.fogC = { p, key, clear: st.clear, kn: st.kn, view: v, q, m };
+}
+const curGivens = () => { const F = fogCtx(); return F ? F.view.givens : app.puzzle.givens; };
+function effGrid(full) {
+  const p = app.puzzle, P = app.play, g = new Int8Array(NN), gv = full ? p.givens : curGivens();
+  for (let i = 0; i < NN; i++) g[i] = gv[i] || (P ? P.vals[i] : 0);
   if (p.holes) for (const h of p.holes) g[h] = zOf(p);   // a hole is always filled: it holds the 0 (code = offset)
   return g;
 }
@@ -6623,7 +7057,7 @@ function signedRules(p) {
     if (p.edges.some(e => e.t === 'prime')) S.push('Prime dots: the sum of the two digits is prime by absolute value, so −2 and −3 (sum −5) is a prime pair. A sum of −1, 0 or 1 is not prime.');
     if (p.loc && p.loc.length) S.push('Six locators: the circled digit names a column. A positive n is column n from the left and a negative −n is column n from the right, so a −1 is the last column' + (big ? '. A 0 names no column, so it cannot be in a circle' : '') + '. The column holds the largest digit of its row.');
     if ((p.wsum && p.wsum.length) || has('ws')) S.push('W-Sums: a positive N adds the first N cells the arrow points at, counting from the arrow or the clue. A negative N adds the last |N| cells of that run, from the far end, so a −2 adds the last two. The sum is signed' + (big ? ', and a 0 for N counts no cells, so it cannot be used' : '') + '.');
-    if (p.cages.some(c => c.type === 'looksay' && !c.escape)) S.push('Look-and-say cages: the code is read as a quantity, then a digit, and a negative digit keeps its minus sign. Digits are listed in ascending order of value. For example, "2-111" means exactly two −1s and exactly one 1.' + (big ? ' A 0 is written "n0".' : ''));
+    if (p.cages.some(c => c.type === 'looksay' && !c.escape && !c.lcage)) S.push('Look-and-say cages: the code is read as a quantity, then a digit, and a negative digit keeps its minus sign. Digits are listed in ascending order of value. For example, "2-111" means exactly two −1s and exactly one 1.' + (big ? ' A 0 is written "n0".' : ''));
     if (p.cages.some(c => c.type === 'range')) S.push('Range cages: the number is the largest signed digit minus the smallest, so a cage of −2 and 3 has range 5.');
     if (p.cages.some(c => c.type === 'rellik')) S.push('Rellik cages: no digit, and no group of digits, adds up to the number, with signs counted.');
     if (p.cmax && p.cmax.length) S.push('Corner arrows, Crowd cells, Extremes and Spinners compare digits by signed value.'); }
@@ -6677,7 +7111,7 @@ function variantLabels(p) {
   if (o.pole) L.push('Pole Position');
   if (o.twofive) L.push('Two-Five');
   if (p.cages.some(c => c.type !== 'looksay' && c.type !== 'mysterydigit' && c.type !== 'product' && c.type !== 'range' && c.type !== 'evens' && c.type !== 'rellik' && c.type !== 'lssum' && c.type !== 'sumprod' && c.type !== 'pms' && !c.mystery && !c.escape)) L.push('Killer');
-  if (p.cages.some(c => c.type === 'looksay' && !c.escape)) L.push('Look-and-say');
+  if (p.cages.some(c => c.type === 'looksay' && !c.escape && !c.lcage)) L.push('Look-and-say');
   if (p.cages.some(c => c.type === 'product')) L.push('Product');
   if (p.cages.some(c => c.type === 'pms')) L.push('Product-minus-sum');
   if (p.cages.some(c => c.type === 'range')) L.push('Range cages');
@@ -6688,7 +7122,7 @@ function variantLabels(p) {
   if (p.cipher) L.push('Cipher');
   if (p.cages.some(c => c.mystery)) L.push('Mystery Cages');
   if (p.cages.some(c => c.escape) || p.lines.some(l => l.escape)) L.push('Escape the Grid');
-  const nm = { compline: 'Complement lines', thermo: 'Thermo', arrow: 'Arrow', whisper: 'Whispers', renban: 'Renban', palindrome: 'Palindrome', between: 'Between', regsum: 'Region sum', parity: 'Parity', entropic: 'Entropic', modular: 'Modular', zigzag: 'Zigzag', zipper: 'Zipper', darrow: 'Double arrow', slow: 'Slow thermo', nabner: 'Nabner lines', samepar: 'Same-parity lines', mountain: 'Mountain lines', gap: 'Equal-gap lines', lots: 'Greater Lots', esplit: 'Equal split lines', turnline: 'Turn lines', zerosum: 'Zero-sum lines', cloneline: 'Clone lines', tiedline: 'Tied lines', pointing: 'Pointing lines', prodarrow: 'Product arrows', sumgap: 'Sum-gap lines' };
+  const nm = { nline: '1–N lines', compline: 'Complement lines', thermo: 'Thermo', arrow: 'Arrow', whisper: 'Whispers', renban: 'Renban', palindrome: 'Palindrome', between: 'Between', regsum: 'Region sum', parity: 'Parity', entropic: 'Entropic', modular: 'Modular', zigzag: 'Zigzag', zipper: 'Zipper', darrow: 'Double arrow', slow: 'Slow thermo', nabner: 'Nabner lines', samepar: 'Same-parity lines', mountain: 'Mountain lines', gap: 'Equal-gap lines', lots: 'Greater Lots', esplit: 'Equal split lines', turnline: 'Turn lines', zerosum: 'Zero-sum lines', cloneline: 'Clone lines', tiedline: 'Tied lines', pointing: 'Pointing lines', prodarrow: 'Product arrows', sumgap: 'Sum-gap lines' };
   if (p.quads.length) L.push('Quadruples');
   p.lines.forEach(l => X.lineTypes(l).forEach(t => has.add(nm[t])));
   has.forEach(x => x && L.push(x));
@@ -6718,7 +7152,7 @@ function variantLabels(p) {
   TRIPLES.forEach(k => { if (ck.has(k)) X.COMBO_HALVES[k].forEach(h => ck.add(HALF_KIND[h])); });
   if (ck.has('xn')) { ck.add('xs'); ck.add('nr'); }
   if (ck.has('sn')) { ck.add('sw'); ck.add('nr'); }
-  if (ck.has('lk')) L.push('Little Killer'); if (ck.has('xs')) L.push('X-Sums'); if (ck.has('sw')) L.push('Sandwich'); if (ck.has('sk')) L.push('Skyscraper'); if (ck.has('ms')) L.push('Missing sums'); if (ck.has('ab')) L.push('Absent digits'); if (ck.has('nr')) L.push('Numbered Rooms'); if (ck.has('fr')) L.push(p.t30 ? 'Half sums' : 'Frame sums'); if (ck.has('rs')) L.push('Rossini'); if (ck.has('th')) L.push('Outside Thrown Sums'); if (ck.has('tu')) L.push('Turtle clues'); if (ck.has('oc')) L.push('Odd counts'); if (ck.has('fc')) L.push('High-digit counts');
+  if (ck.has('lk')) L.push('Little Killer'); if (ck.has('xs')) L.push('X-Sums'); if (ck.has('sw')) L.push('Sandwich'); if (ck.has('sk')) L.push('Skyscraper'); if (ck.has('ms')) L.push('Missing sums'); if (ck.has('ab')) L.push('Absent digits'); if (ck.has('nr')) L.push('Numbered Rooms'); if (ck.has('nc2') || ck.has('nc3')) L.push('Chained Rooms'); if (ck.has('co')) L.push('Coordinate Rooms'); if (ck.has('fr')) L.push(p.t30 ? 'Half sums' : 'Frame sums'); if (ck.has('rs')) L.push('Rossini'); if (ck.has('th')) L.push('Outside Thrown Sums'); if (ck.has('tu')) L.push('Turtle clues'); if (ck.has('oc')) L.push('Odd counts'); if (ck.has('fc')) L.push('High-digit counts');
   return L;
 }
 function sixLinesTxt(p, w) {
@@ -6734,6 +7168,8 @@ function rulesFor(p) {
   else R.push(`Fill the grid with ${p.signed ? '−3, −2, −1, 1, 2 and 3' : p.zero ? '0–5' : '1–6'} so no digit repeats in any row, column or ${isStd(p) ? '2×3 box' : 'outlined region'}.`);
   if (p.zero) R.push(zeroRules(p));
   if (p.holes) R.push(holeRules(p));
+  if (p.fog) { const FN = { pair: 'dots and bars', cell: 'single-cell marks such as odd and even cells', line: 'lines and cages' }, hid = p.fog.k.filter(k => FN[k]).map(k => FN[k]);
+    R.push('Dynamic Fog: some cells are hidden by fog.' + (p.fog.k.includes('given') ? ' Fog also hides the starting digit in a fogged cell.' : '') + (hid.length ? ' A clue that touches a fogged cell is hidden too (' + (hid.length > 1 ? hid.slice(0, -1).join(', ') + ' and ' + hid[hid.length - 1] : hid[0]) + '), and it shows once every cell it touches is clear.' : '') + ' Clues outside the grid always show. Placing a correct digit clears fog from its own cell and sometimes from cells elsewhere in the grid, and some correct digits clear nothing else. A digit that does not clear fog is wrong. Every puzzle can be solved by logic alone, so there is no need to guess.'); }
   if (o.diag) R.push(is9(p) ? 'Neither long diagonal repeats a digit.' : 'Both long diagonals also contain 1–6 exactly once.');
   if (o.antiKnight) R.push('Cells a chess knight’s move apart never hold the same digit.');
   if (o.antiKing) R.push('Cells touching at a side or corner never hold the same digit.');
@@ -6744,9 +7180,16 @@ function rulesFor(p) {
   if (o.windows) R.push('Extra windows (shaded 2×2 squares): each shaded square also holds four different digits.');
   if (p.cages.some(c => c.type !== 'looksay' && c.type !== 'mysterydigit' && c.type !== 'product' && c.type !== 'range' && c.type !== 'evens' && c.type !== 'rellik' && c.type !== 'lssum' && c.type !== 'sumprod' && c.type !== 'pms' && !c.mystery && !c.escape)) R.push('Dashed cages: digits sum to the small number in the cage and never repeat inside it.');
   if (p.cages.some(c => c.par)) R.push('Cages marked with a grey diamond hold either only odd digits or only even digits; which one is not given. Digits cannot repeat within a cage and sum to the corner number.');
-  if (p.cages.some(c => c.type === 'looksay' && !c.escape)) R.push('Dashed look-and-say cages: digits may repeat. The corner code is read 2 digits at a time, "[quantity][digit]", listed in ascending digit order - e.g. "12" means exactly one 2 is in the cage; "0213" means exactly zero 2s and exactly one 3. Any digit not named is unconstrained, and the cage may hold more cells than the named counts add up to.');
-  if (p.cages.some(c => c.type === 'looksay' && !c.escape) && p.cages.some(c => c.type !== 'looksay' && c.type !== 'mysterydigit' && c.type !== 'product' && c.type !== 'range' && c.type !== 'evens' && c.type !== 'rellik' && c.type !== 'lssum' && c.type !== 'sumprod' && c.type !== 'pms' && !c.mystery && !c.escape)) R.push('Killer cages (dark outline) and look-and-say cages (teal outline) may overlap, so one cell can belong to both; each cage still obeys its own rule. A cage\'s corner number is never printed on a cell shared with another cage.');
+  if (p.cages.some(c => c.type === 'looksay' && !c.escape && !c.lcage)) R.push('Dashed look-and-say cages: digits may repeat. The corner code is read 2 digits at a time, "[quantity][digit]", listed in ascending digit order - e.g. "12" means exactly one 2 is in the cage; "0213" means exactly zero 2s and exactly one 3. Any digit not named is unconstrained, and the cage may hold more cells than the named counts add up to.');
+  if (p.cages.some(c => c.type === 'looksay' && !c.escape && !c.lcage) && p.cages.some(c => c.type !== 'looksay' && c.type !== 'mysterydigit' && c.type !== 'product' && c.type !== 'range' && c.type !== 'evens' && c.type !== 'rellik' && c.type !== 'lssum' && c.type !== 'sumprod' && c.type !== 'pms' && !c.mystery && !c.escape)) R.push('Killer cages (dark outline) and look-and-say cages (teal outline) may overlap, so one cell can belong to both; each cage still obeys its own rule. A cage\'s corner number is never printed on a cell shared with another cage.');
   if (p.cipher) R.push('Cipher clues: some or all digits in the number clues are written as letters. Each letter stands for one digit from 0 to 9, different letters stand for different digits, and the same letter always means the same digit. Digits shown as digits are ordinary and mean themselves, so a clue such as "A7" is a two-digit number ending in 7. A clue never starts with 0' + (p.cages.some(c => c.type === 'looksay' && c.runs && c.runs.length && !c.mystery) ? ' (except a look-and-say code, whose first digit is a quantity and can be 0). In a lettered look-and-say code every character is a letter or digit as usual: the code is still read two at a time, quantity then digit, so the odd-numbered characters are quantities, the even-numbered ones are digits from ' + (p.zero ? (p.s9 ? '0 to 9' : p.quad ? '0 to 8' : '0 to 5') : '1 to 6') + ', and the digits ascend' : '') + '. Work out the letters as part of solving. The boxes under the board are for notes: tap one and enter a value or pencil marks, the same way as an outside clue box. A letter with a value set is replaced by that digit in the clues.' + (p.cipher.hints && Object.keys(p.cipher.hints).length ? ' Revealed: ' + Object.keys(p.cipher.hints).map(L => L + ' = ' + p.cipher.hints[L]).join(', ') + '.' : ''));
+  if (p.cipher && p.cipher.word) R.push('Word key: the ten letters spell a short phrase (spaces ignored) with no repeated letter. Its first letter stands for 0, its second for 1, and so on up to 9. The theme hint describes the phrase, and guessing it pins every letter.');
+  if (p.cipher && p.cipher.lg) R.push('Lettered givens (teal cells): a given is written as the letter of its digit and the cell starts empty. The letter is the same letter the clues use, so working out the cell also decodes that letter, and the other way round.');
+  if (p.cipher && p.cipher.ex) R.push('Extraction: after the grid is solved, read the numbered cells in order. Each cell\'s digit, read through the key, gives one letter, and the letters spell a word.');
+  if (p.cipher && p.cipher.traits) R.push('Letter traits: a tag in a letter box limits that letter. Odd and even mean the digit\'s parity, low means 0 to 4, high means 5 to 9, and prime means 2, 3, 5 or 7.');
+  if (p.cipher && p.cipher.rels) R.push('Letter relations: the listed relations hold between the digits the letters stand for. For example, "A = B + C" means the digit for A is the sum of the digits for B and C, and "A = 2 \u00d7 B" means A is double B.');
+  if (p.cages.some(c => c.lcage)) R.push('Letter cages: a cage marked with letters holds exactly the digits those letters stand for, one cell each, in any order.');
+  if (p.cipher && p.cipher.hints && p.cipher.word) R.push('Phrase blanks: the letters shown in the phrase are already pinned to their digits.');
   if (p.cages.some(c => c.type === 'sumprod')) R.push('Sum-and-product cages (green outline, with a dot in some cells): digits never repeat inside the cage. Multiply the digits in the dotted cells, add the digits in the other cells, then add the two results to get the number in the corner. For example, a cage with 2 and 3 in its dotted cells and 4 in its other cell shows 2\u00d73 + 4 = 10.');
   if (p.cages.some(c => c.type === 'lssum')) R.push('Look-and-say sum cages (dashed, with a two-digit number in the corner): the number is the sum of the digits in the cage. It is also read as "[quantity][digit]": for example 32 means the cage holds exactly three 2s. Cells may hold any other digit except that one. Digits may repeat inside the cage when the cells do not see each other in a row, column or box.');
   if (p.cages.some(c => c.type === 'evens')) R.push('Even-count cages (pink outline, number starts with "ev"): digits never repeat inside the cage, and exactly that many of its cells hold an even digit (2, 4 or 6). For example, a cage marked ev1 holding 3, 4 and 5 fits, because only the 4 is even.');
@@ -6758,7 +7201,7 @@ function rulesFor(p) {
   if (p.cages.some(c => c.escape)) R.push('Escaping cages (dashed, reaching a boxed square outside the grid): that outside square is not a Sudoku digit. It counts toward the cage’s own total (or look-and-say code) exactly like any other cage cell, and separately it is the hidden value of the outside-clue rule marked on that square (X, S, ▲ or N) for its row or column. Neither value is shown - work out the hidden one from both rules at once.' + (p.lines.some(l => l.escape && X.lineTypes(l).includes('regsum')) ? ' On an escaping region sum line, the outside squares at one exit form a segment of their own: their N values add up to the same sum as every segment inside the grid.' : '') + (p.cages.some(c => X.escBoxes(c).length > 1) ? ' A cage can reach two or three outside squares (all inside the one dashed outline): each is a separate hidden value from its own rule, and all of them count toward the total.' : '') + (function () {
     const cl = [];
     if (p.cages.some(c => c.escape && !c.type && !c.mystery) || p.cages.some(c => !c.type && !c.mystery)) cl.push('dark = killer (sum)');
-    if (p.cages.some(c => c.type === 'looksay' && !c.mystery)) cl.push('teal = look-and-say (code)');
+    if (p.cages.some(c => c.type === 'looksay' && !c.mystery && !c.lcage)) cl.push('teal = look-and-say (code)');
     if (p.cages.some(c => c.type === 'product')) cl.push('orange = product');
     if (p.cages.some(c => c.type === 'pms')) cl.push('blue = product minus sum');
     if (p.cages.some(c => c.type === 'range')) cl.push('violet = range');
@@ -6789,7 +7232,8 @@ function rulesFor(p) {
   if (lt.has('prodarrow')) R.push('Product arrows (violet, × at the circle): the digits on the arrow multiply to the digit in the circle. Digits may repeat along the arrow where the cells see each other nowhere.');
   if (lt.has('zerosum')) R.push('Zero-sum lines (lavender): the digits on the line add up to 0. A digit may repeat on the line when its cells share no row, column or box.');
   if (lt.has('sumgap')) R.push('Sum-gap lines (green, circled end): every pair of neighboring cells on the line differs by exactly the digit in the circle.');
-  if (lt.has('compline')) R.push('Complement lines (orange): neighbors on the line add up to 10, so the line alternates between a digit and its complement: 1 with 9, 2 with 8, 3 with 7, 4 with 6, 5 with 5. A digit that repeats on the line sits in cells that cannot see each other, so bend the line around rows, columns and boxes.');
+  if (lt.has('nline')) R.push('1–N lines (teal): a line of N cells holds each of the digits 1 to N exactly once, in any order. A 2-cell line holds 1 and 2, a 3-cell line holds 1, 2 and 3, and so on.');
+  if (lt.has('compline')) R.push('Complement lines (orange): neighbors on the line add up to ' + (is9(p) ? '10, so the line alternates between a digit and its complement: 1 with 9, 2 with 8, 3 with 7, 4 with 6, 5 with 5' : '7, so the line alternates between a digit and its complement: 1 with 6, 2 with 5, 3 with 4. No digit is its own complement') + '. A digit that repeats on the line sits in cells that cannot see each other, so bend the line around rows, columns and boxes.');
   if (lt.has('samepar')) R.push('Same-parity lines (navy): every digit on the line has the same parity - all odd or all even. Digits can repeat on the line where the cells do not share a row, column or region.');
   if (lt.has('nabner')) R.push('Nabner lines (plum): no two digits on the line are the same or consecutive, whether or not the cells touch. Any two differ by at least 2.');
   if (lt.has('darrow')) R.push('Double arrows (a circle at each end): the digits at the two ends add up to the sum of the digits on the cells between them.');
@@ -6810,10 +7254,10 @@ function rulesFor(p) {
   const et = new Set(p.edges.map(e => e.t));
   if (et.has('cons') || o.nonconsec) {
     if (et.has('cons') && o.nonconsec) R.push('Bars between cells: those digits are consecutive, and every such pair in the grid is marked. Unmarked neighbors are never consecutive.');
-    else if (et.has('cons')) R.push('Bars between cells: those digits are consecutive.');
+    else if (et.has('cons')) R.push('Bars between cells: those digits are consecutive. Not every consecutive pair is marked, and a missing bar says nothing.');
     else R.push('Adjacent cells (sharing an edge) never contain consecutive digits.');
   }
-  if (p.edges.some(x => (x.t === 'white' || x.t === 'black') && !x.n) || o.kropkiNeg) R.push('White dot: digits differ by 1. Black dot: one digit is double the other (1 and 2 use black).' + (o.kropkiNeg ? ' Every such pair is marked.' : ''));
+  if (p.edges.some(x => (x.t === 'white' || x.t === 'black') && !x.n) || o.kropkiNeg) R.push('White dot: digits differ by 1. Black dot: one digit is double the other (1 and 2 use black).' + (o.kropkiNeg ? ' Every such pair is marked.' : ' Not every such pair is marked, and a missing dot says nothing.'));
   if (p.edges.some(x => (x.t === 'white' || x.t === 'black') && x.n)) R.push('Numbered dots: the number in a white dot is the difference between its two digits. The number in a black dot is their ratio - the larger digit is that many times the smaller.' + (p.edges.some(x => (x.t === 'white' || x.t === 'black') && !x.n) ? ' A dot with no number keeps its usual meaning (white: differ by 1, black: one is double the other).' : ''));
   if (et.has('far')) R.push(`Far bars (thick red): the two digits differ by at least ${is9(p) ? 5 : 3}. Not every pair that differs by ${is9(p) ? 5 : 3} or more is marked.`);
   if (p.wrap) {
@@ -6853,7 +7297,7 @@ function rulesFor(p) {
   const hopTot = (p.s9 || p.t30 ? 9 : p.quad ? (p.zero ? 8 : 9) : (p.zero ? 5 : 6)) + 1;   // an arrow cell holding n points at the cell holding (largest digit + 1) - n
   if (p.hop && p.hop.length && !p.signed) R.push('Hop arrows (teal arrows): the digit in an arrow cell is how many steps the arrow hops. The cell that many steps away in the arrow\'s direction (straight or diagonal) holds ' + hopTot + ' minus that digit. For example, if the arrow cell holds a 2, the cell two steps along the arrow holds ' + (hopTot - 2 === 8 ? 'an 8' : 'a ' + (hopTot - 2)) + '. The arrow cell\'s own digit is not given.' + (p.zero ? ' A 0 cannot be in an arrow cell.' : ''));
   if (p.ext && p.ext.length) R.push('Extremes: a cell with an upward triangle (peak) holds a digit larger than every cell touching it at a side. A downward triangle (valley) holds a digit smaller than every cell touching it at a side. Not every peak or valley in the grid is marked.');
-  if (et.has('X') || et.has('V') || o.xvNeg) R.push('X: neighboring digits sum to 10. V: neighboring digits sum to 5.' + (o.xvNeg ? ' Every such pair is marked.' : ''));
+  if (et.has('X') || et.has('V') || o.xvNeg) R.push('X: neighboring digits sum to 10. V: neighboring digits sum to 5.' + (o.xvNeg ? ' Every such pair is marked.' : ' Not every such pair is marked, and a missing mark says nothing.'));
   if (p.parity.some(x => x)) R.push('Grey squares hold even digits. Grey circles hold odd digits.');
   const ck = new Set(p.clues.map(c => c.kind)); p.olines.forEach(l => ck.add(l.kind));
   TRIPLES.forEach(k => { if (ck.has(k)) { X.COMBO_HALVES[k].forEach(h => ck.add(HALF_KIND[h])); R.push('Triple combo clue (' + TAG[k] + ', dark red number' + (ARROW_COMBO.includes(k) ? ' and arrow' : '') + '): one number that satisfies three rules at once. In the clue’s row or column and along its arrow, ' + X.COMBO_HALVES[k].map(h => HALF_TEXT[h]).join('; ') + '.'); } });
@@ -6877,6 +7321,8 @@ function rulesFor(p) {
   if (ck.has('rs')) R.push('Rossini arrows: the first three digits from that edge strictly increase in the direction the arrow points (an arrow pointing into the grid means they rise going inward, away from the edge). An edge with no arrow may be anything.');
   if (ck.has('th')) R.push('Outside Thrown Sums (T): let N be the digit nearest the clue. Counting inward from the cell after that digit, the sum starts N cells in and runs for a length that is not shown. The clue is that sum.');
   if (ck.has('nr')) R.push('Numbered Rooms (N): let n be the digit nearest the clue; the clue’s value must appear in the nth cell counting in from the clue.');
+  if (ck.has('nc2') || ck.has('nc3')) R.push('Chained Rooms (N² or N³): let n be the digit nearest the clue. It points at the nth cell counting in from the clue, and the digit in that cell points at another cell the same way. Follow two pointers (N²) or three (N³); the clue is the digit in the last cell reached. A cell can be visited twice, and a pointer that comes back to the same cell stays there.');
+  if (ck.has('co')) R.push('Coordinate Rooms (C): turn the grid so the clue sits on the left with its line running left to right. The first two digits of that line are then a row (counted from the top) and a column (counted from the left). The clue is the digit in that cell of the grid, which can be anywhere, including in the clue’s own line.');
   if (p.olines.length) {
     R.push('Outside lines: squares outside the grid joined by a line hold clues (marked X, W, S or ▲) whose values are not all shown. Work the values out from the grid. Hidden values obey the line’s rule:');
     if (p.olines.some(l => l.kind === 'ws')) R.push('On a W-Sum outside line, the line runs through the N boxes behind the arrows. It is the N values, not the sums, that obey the line’s rule.');
@@ -6935,7 +7381,7 @@ function rulesFor(p) {
     for (let k = 0; k < R.length; k++) R[k] = quadTxt(R[k]).replace(/between the 1 and the 6/g, 'between the smallest and the largest digit').replace('if the digit nearest the clue is n, the first n digits', 'if the digit nearest the clue is n (never above 6), the first n digits');
     if (ck.has('sw')) R.push((p.s9 ? 'In Six of Nine' : p.t30 ? 'In Sum Thirty' : 'In Quad Quattro') + ' a row or column holds six of the nine digits, so the two slices of bread are the smallest and the largest digit in that row or column, whichever they are.');
     if ((p.tsnake && p.tsnake.length) || (p.turtle && p.turtle.length)) R.push((p.s9 ? 'In Six of Nine' : p.t30 ? 'In Sum Thirty' : 'In Quad Quattro') + ' the digit in a hidden-line or Turtle circle is never above 6, so a hidden line or route has at most six cells after the circle.');
-    if (!p.signed && (ck.has('xs') || ck.has('nr') || ck.has('ws'))) R.push('A digit above 6 never sits nearest an X-Sum, Numbered Rooms or W-Sum clue, because a row or column has only six cells.');
+    if (!p.signed && (ck.has('xs') || ck.has('nr') || ck.has('nc2') || ck.has('nc3') || ck.has('co') || ck.has('ws'))) R.push('A digit above 6 never sits nearest an X-Sum, Numbered Rooms, Chained Rooms, Coordinate Rooms or W-Sum clue, because a row or column has only six cells.');
   }
   if (p.signed) signedRules(p).forEach(s => R.push(s));   // after the plain rule text, so each sentence amends a rule the solver has just read
   return R;
@@ -6972,14 +7418,18 @@ function fmtTime(s) {
 function flash(text, kind) { const m = $('#msg'); m.textContent = text || ''; m.className = 'msg ' + (kind || ''); }
 
 function afterPlayChange() {
-  const P = app.play, p = app.puzzle;
+  const P = app.play, p = app.puzzle; let cp = null;
   P.wrong.clear();
   app.assist.cur = null;
-  const g = effGrid(), us = X.usesShade(p);
+  const g = effGrid(true), us = X.usesShade(p);
   if (g.every(v => v)) {
     const errs = X.verify(p, Array.from(g), us ? shadeFinal() : undefined);
     const badN = !errs.length ? outsideCells().filter(([r, c, kind, , , key]) => { const e = P.ring[key || r + ',' + c]; return kind === 'wn' && e && e.v && e.v !== solValue('wn', r, c, Array.from(g)); }) : [];
     if (badN.length) { badN.forEach(([r, c, , , , key]) => P.wrong.add(key || r + ',' + c)); flash('The grid is complete, but ' + (badN.length === 1 ? 'a W-Sum room number is' : 'some W-Sum room numbers are') + ' wrong. Fix ' + (badN.length === 1 ? 'it' : 'them') + ' to finish.', 'warn'); }
+    else if (!errs.length && p.cipher && (cp = cipherProblems(p), cp.wrong.length || cp.missing.length)) {
+      cp.wrong.forEach(L => P.wrong.add('cipher:' + L));
+      flash(cp.wrong.length ? 'The grid is complete, but ' + (cp.wrong.length === 1 ? 'a cipher letter is' : 'some cipher letters are') + ' wrong. Fix ' + (cp.wrong.length === 1 ? 'it' : 'them') + ' to finish.' : 'The grid is complete. Pin the digit for every cipher letter under the grid to finish (' + cp.missing.length + ' left).', 'warn');
+    }
     else if (!errs.length) {
       P.solved = true;
       if (!P.recorded && !P.usedReveal) dailyOnSolve();
@@ -7052,7 +7502,7 @@ function fireworks(cell) {
 /* Group marks: "digit d is in one of these cells". Shown as small blue digits at the top of each cell in the group. When every
    still-open cell of a group lies in one row, column or region, d is struck out of the other open cells of that line. */
 function groupState() {
-  const P = app.play, p = app.puzzle, val = i => p.givens[i] || P.vals[i], E = new Array(NN).fill(0), marks = new Array(NN).fill(0);
+  const P = app.play, p = app.puzzle, gv = curGivens(), val = i => gv[i] || P.vals[i], E = new Array(NN).fill(0), marks = new Array(NN).fill(0);
   const units = [];
   for (let r = 0; r < N; r++) units.push(Array.from({ length: N }, (_, c) => ix(r, c)));
   for (let c = 0; c < N; c++) units.push(Array.from({ length: N }, (_, r) => ix(r, c)));
@@ -7068,7 +7518,7 @@ function groupState() {
   return { E, marks };
 }
 function enterGroupDigit(d) {
-  const P = app.play, cells = Array.from(app.sel).filter(i => !app.puzzle.givens[i] && !P.vals[i]).sort((a, b) => a - b);
+  const P = app.play, cells = Array.from(app.sel).filter(i => !curGivens()[i] && !P.vals[i]).sort((a, b) => a - b);
   if (!d) { if (!cells.length) return; pushUndo(); P.groups = P.groups.filter(g => !g.cells.some(i => cells.includes(i))); afterPlayChange(); return; }
   if (!cells.length) { flash('Select one or more empty cells for a group mark.'); return; }
   pushUndo();
@@ -7086,7 +7536,7 @@ function enterDigit(d) {
   const P = app.play, p = app.puzzle;
   if (P.solved && !P.revealed) return;
   if (P.gmode) return enterGroupDigit(d);
-  const cells = Array.from(app.sel).filter(i => !p.givens[i] && !isHoleCell(i));
+  const gv = curGivens(), cells = Array.from(app.sel).filter(i => !gv[i] && !isHoleCell(i));
   if (!cells.length) return;
   pushUndo();
   if (P.pencil && d) {
@@ -7157,7 +7607,7 @@ function setHole(i, on) {
   if (app.play) resetPlay();
 }
 function touch(keepPanel) {
-  const p = app.puzzle; p.sol = null; p.ssol = null; app.model = null; app.solInfo = null; app.uniq = null;
+  const p = app.puzzle; p.sol = null; p.ssol = null; delete p.fog; app.model = null; app.solInfo = null; app.uniq = null;
   lsSet('sx6.current', p);
   renderBoard(); renderMeta(); if (!keepPanel) renderEditAux();
 }
@@ -7172,7 +7622,7 @@ function loadPuzzle(o, tab) {
 }
 
 /* ---------- board drawing ---------- */
-const COL = { compline: '#e67e22', zerosum: '#8e6bbf', turnline: '#7f8c3a', cloneline: '#e0568b', tiedline: '#2b8cc4', pointing: '#9b7a52', prodarrow: '#a35ad6', sumgap: '#3f9f5f', esplit: '#5bb8dc', lots: '#d4b53b', mountain: '#c9692e', gap: '#5b6fd6', slow: '#2f9aa0', nabner: '#b04a82', samepar: '#2f5d8c', darrow: 'var(--arrow)', zipper: 'var(--zipper)', parity: 'var(--parity)', entropic: 'var(--entropic)', modular: '#45c4a0', zigzag: '#f08a24', regsum: 'var(--regsum)', thermo: 'var(--thermo)', arrow: 'var(--arrow)', whisper: 'var(--whisper)', renban: 'var(--renban)', palindrome: 'var(--pal)', between: 'var(--between)' };
+const COL = { nline: '#12957f', compline: '#e67e22', zerosum: '#8e6bbf', turnline: '#7f8c3a', cloneline: '#e0568b', tiedline: '#2b8cc4', pointing: '#9b7a52', prodarrow: '#a35ad6', sumgap: '#3f9f5f', esplit: '#5bb8dc', lots: '#d4b53b', mountain: '#c9692e', gap: '#5b6fd6', slow: '#2f9aa0', nabner: '#b04a82', samepar: '#2f5d8c', darrow: 'var(--arrow)', zipper: 'var(--zipper)', parity: 'var(--parity)', entropic: 'var(--entropic)', modular: '#45c4a0', zigzag: '#f08a24', regsum: 'var(--regsum)', thermo: 'var(--thermo)', arrow: 'var(--arrow)', whisper: 'var(--whisper)', renban: 'var(--renban)', palindrome: 'var(--pal)', between: 'var(--between)' };
 const pts = cells => cells.map(i => cx(i).toFixed(1) + ',' + cy(i).toFixed(1)).join(' ');
 
 // Dashed outline around a cage's cells and, for escaping cages, its outside boxes: every tile (a grid
@@ -7218,7 +7668,7 @@ const ARROW_COMBO = ['ls', 'lx', 'ln', 'lxs', 'lxn', 'lsn'], PLAIN_COMBO = ['xw'
 const TRIPLES = ['lxs', 'lxn', 'lsn', 'xsn'], HALF_KIND = { sw: 'sw', xs: 'xs', nr: 'nr', diag: 'lk' };
 const HALF_TEXT = { diag: 'the digits along its arrow’s diagonal sum to it', xs: 'the first n digits of its row or column sum to it, where n is the digit nearest the clue', sw: 'the digits between the 1 and the 6 in that row or column sum to it', nr: 'the nth digit of that row or column, counting from the clue, equals it' };
 const COMBO_NAME = { ls: 'Little Killer + Sandwich', lx: 'Little Killer + X-Sum', xw: 'X-Sum + Sandwich', ln: 'Numbered Rooms + Little Killer', xn: 'Numbered Rooms + X-Sum', sn: 'Numbered Rooms + Sandwich' };
-const TAG = { ls: 'S/L', lx: 'X/L', xw: 'X/S', ln: 'N/L', xn: 'N/X', sn: 'N/S', lxs: 'S/L/X', lxn: 'N/L/X', lsn: 'N/S/L', xsn: 'N/S/X', wn: 'N', ws: 'W', xs: 'X', sw: 'S', sk: '▲', ms: 'M', ab: 'A', oc: 'O', fc: 'H', nr: 'N', fr: 'F', th: 'T', rs: '', tu: 'R' };
+const TAG = { ls: 'S/L', lx: 'X/L', xw: 'X/S', ln: 'N/L', xn: 'N/X', sn: 'N/S', lxs: 'S/L/X', lxn: 'N/L/X', lsn: 'N/S/L', xsn: 'N/S/X', wn: 'N', ws: 'W', xs: 'X', sw: 'S', sk: '▲', ms: 'M', ab: 'A', oc: 'O', fc: 'H', nr: 'N', nc2: 'N\u00b2', nc3: 'N\u00b3', co: 'C', fr: 'F', th: 'T', rs: '', tu: 'R' };
 
 function regRingAnchor(cells, r, c) {
   const check = cell => {
@@ -7314,13 +7764,13 @@ function updatePadDim() {
 }
 function renderBoard() {
   updatePadDim();
-  const p = app.puzzle, P = app.play, editing = app.tab === 'edit';
+  const F = fogCtx(), p = F ? F.view : app.puzzle, P = app.play, editing = app.tab === 'edit';
   const g = effGrid();
-  const bad = (app.showConflicts && !editing) ? X.conflicts(p, conflictModel(), g) : new Set();
+  const bad = (app.showConflicts && !editing) ? (F ? X.conflicts(F.q, F.m, g) : X.conflicts(p, conflictModel(), g)) : new Set();
   const badS = (app.showConflicts && !editing) ? X.shadeConflicts(getModel(), g, effShade()) : new Set();
   const sol = (P && P.showSol) ? getSol().sol : null;
   const tint = (!is9(p) && !isStd(p)) || (editing && app.tool === 'region');
-  let s = `<rect class="bd" x="${RING}" y="${RING}" width="${N * CELL}" height="${N * CELL}"/>`;
+  let s = F ? '<defs><pattern id="fogpat" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><rect width="9" height="9" fill="#cfd6e1"/><line x1="0" y1="0" x2="0" y2="9" stroke="#bcc6d4" stroke-width="3"/></pattern></defs>' : ''; s += `<rect class="bd" x="${RING}" y="${RING}" width="${N * CELL}" height="${N * CELL}"/>`;
 
   for (let i = 0; i < NN; i++) {
     const x = gx(colOf(i)), y = gy(rowOf(i));
@@ -7328,6 +7778,7 @@ function renderBoard() {
     s += colorSvg(cellMask(i, editing), x, y, i);
     if (p.holes && p.holes.includes(i)) s += `<rect class="hole" x="${x}" y="${y}" width="${CELL}" height="${CELL}" style="fill:#3a404c"/>`;
     else if ((bad.has(i) && g[i]) || badS.has(i)) s += `<rect class="bad" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
+    if (F && !F.clear.has(i)) s += `<rect class="fog" style="fill:url(#fogpat);pointer-events:none" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
     if (P && P.wrong.has(i)) s += `<rect class="wrong" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
     if (editing && app.selCage >= 0 && p.cages[app.selCage] && p.cages[app.selCage].cells.includes(i)) s += `<rect class="hl" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
     if (app.sel.has(i) && (!editing || app.tool === 'given' || app.tool === 'rank' || app.tool === 'freq' || app.tool === 'hsign' || app.tool === 'hmag')) s += `<rect class="sel" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
@@ -7467,7 +7918,7 @@ function renderBoard() {
   });
   // lines
   if (editing && app.tool === 'lrule' && app.selLine >= 0 && p.lines[app.selLine]) s += `<polyline class="lsel" points="${pts(p.lines[app.selLine].cells)}"/>`;
-  const LW = { compline: 11, zerosum: 12, turnline: 12, cloneline: 11, tiedline: 11, pointing: 12, sumgap: 12, esplit: 11, lots: 13, mountain: 12, gap: 10, slow: 15, nabner: 10, samepar: 11, zipper: 11, thermo: 15, renban: 14, palindrome: 14, parity: 12, entropic: 12, modular: 12, zigzag: 12, regsum: 9, whisper: 8 };
+  const LW = { nline: 12, compline: 11, zerosum: 12, turnline: 12, cloneline: 11, tiedline: 11, pointing: 12, sumgap: 12, esplit: 11, lots: 13, mountain: 12, gap: 10, slow: 15, nabner: 10, samepar: 11, zipper: 11, thermo: 15, renban: 14, palindrome: 14, parity: 12, entropic: 12, modular: 12, zigzag: 12, regsum: 9, whisper: 8 };
   /* perpendicular unit normal at vertex i of a polyline, bisecting the incoming/outgoing segments
      (falls back to a single segment's normal at a sharp near-reversal, e.g. a V-shaped line) */
   const normalAt = (P, i) => {
@@ -7510,7 +7961,7 @@ function renderBoard() {
     } else {
       thick.forEach(type => {
         const col = preview ? 'var(--accent)' : COL[type];
-        out(LW[type] || 10, halo('ln', pts(cells), (LW[type] || 10) + 6) + `<polyline class="ln ${type}" style="stroke:${col}${['slow', 'nabner', 'samepar', 'compline', 'mountain', 'gap', 'lots', 'modular', 'zigzag', 'esplit', 'pointing', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum'].includes(type) ? ';stroke-width:' + LW[type] + ';opacity:' + (type === 'lots' ? '.55' : '.92') : ''}" points="${pts(cells)}"/>`);
+        out(LW[type] || 10, halo('ln', pts(cells), (LW[type] || 10) + 6) + `<polyline class="ln ${type}" style="stroke:${col}${['slow', 'nabner', 'samepar', 'nline', 'compline', 'mountain', 'gap', 'lots', 'modular', 'zigzag', 'esplit', 'pointing', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum'].includes(type) ? ';stroke-width:' + LW[type] + ';opacity:' + (type === 'lots' ? '.55' : '.92') : ''}" points="${pts(cells)}"/>`);
         if (type === 'esplit' && Array.isArray(circ)) circ.forEach(k => { if (k >= 1 && k < L && !p.edges.some(e => (e.t === 'white' || e.t === 'black') && ((e.a === cells[k - 1] && e.b === cells[k]) || (e.b === cells[k - 1] && e.a === cells[k])))) markerBuf += `<circle style="fill:var(--cell);stroke:${preview ? 'var(--accent)' : '#4aa6cc'};stroke-width:4" cx="${((cx(cells[k - 1]) + cx(cells[k])) / 2).toFixed(1)}" cy="${((cy(cells[k - 1]) + cy(cells[k])) / 2).toFixed(1)}" r="9"/>`; });
         if (type === 'cloneline' || type === 'tiedline') markerBuf += `<circle style="fill:#fff;stroke:${col};stroke-width:3" cx="${cx(cells[0])}" cy="${cy(cells[0])}" r="13"/><text x="${cx(cells[0])}" y="${cy(cells[0]) + 5}" style="font-size:14px;font-weight:700;fill:${col};text-anchor:middle">${circ || ''}</text>`;
         if (type === 'turnline' && L >= 2) markerBuf += `<polygon style="fill:#3f4817" points="${arrowHead(cells[L - 2], cells[L - 1])}"/><circle style="fill:#3f4817" cx="${cx(cells[0])}" cy="${cy(cells[0])}" r="8"/>`;
@@ -7647,7 +8098,7 @@ function renderBoard() {
     // so they stay in the neutral default style regardless of which flavor they secretly are.
     const lsColor = !cg.mystery && cg.type === 'looksay', prColor = cg.type === 'product', rgColor = cg.type === 'range', pmColor = cg.type === 'pms', evColor = cg.type === 'evens', rlColor = cg.type === 'rellik', spColor = cg.type === 'sumprod';
     s += `<path class="cage${lsColor ? ' ls' : ''}${prColor ? ' pr' : ''}${editing && k === app.selCage ? ' on' : ''}"${pmColor ? ' style="stroke:#2f6fb5"' : rgColor ? ' style="stroke:#8a63d2"' : rlColor ? ' style="stroke:#a0622d"' : spColor ? ' style="stroke:#2e8b57"' : evColor ? ' style="stroke:#d6457f"' : ''} d="${cageOutline(cg.cells, cg.escape ? X.escBoxes(cg) : null)}"/>`;
-    const t = cg.type === 'looksay' ? (cg.runs ? X.lookSayCode(cg.runs) : '')
+    const t = cg.lcage && p.cipher && cg.runs ? cg.runs.map(r => p.cipher.key[r.d]).sort().join('') : cg.type === 'looksay' ? (cg.runs ? X.lookSayCode(cg.runs) : '')
       : cg.type === 'mysterydigit' ? X.lookSayCode([{ d: cg.d, n: cg.n }])
       : cg.type === 'product' ? (cg.prod != null && cg.prod !== '' ? '\u00d7' + cg.prod : '')
       : cg.type === 'rellik' ? (cg.sum != null && cg.sum !== '' ? '\u2260' + cg.sum : '')
@@ -7658,7 +8109,7 @@ function renderBoard() {
     if (t) {
       const first = Math.min(...cg.cells), x = gx(colOf(first)), y = gy(rowOf(first));
       const ciph = p.cipher && !cg.mystery && cg.type !== 'mysterydigit';
-      const html = ciph ? (cg.type === 'looksay' ? cz(t) : (cg.type === 'product' ? '\u00d7' : cg.type === 'pms' ? '\u03a0\u2212\u03a3' : cg.type === 'range' ? '\u2195' : cg.type === 'rellik' ? '\u2260' : cg.type === 'evens' ? 'ev' : '') + cz(cg.type === 'product' ? cg.prod : cg.type === 'range' ? cg.rg : cg.type === 'evens' ? cg.ev : cg.sum)) : t;
+      const html = ciph ? (cg.lcage ? t.split('').map(L => L in cipherDecoded() ? `<tspan class="dec">${cipherDecoded()[L]}</tspan>` : L).join('') : cg.type === 'looksay' ? cz(t) : (cg.type === 'product' ? '\u00d7' : cg.type === 'pms' ? '\u03a0\u2212\u03a3' : cg.type === 'range' ? '\u2195' : cg.type === 'rellik' ? '\u2260' : cg.type === 'evens' ? 'ev' : '') + cz(cg.type === 'product' ? cg.prod : cg.type === 'range' ? cg.rg : cg.type === 'evens' ? cg.ev : cg.sum)) : t;
       s += `<rect class="cbg" x="${x + 3}" y="${y + 3}" width="${t.length * 7 + 5}" height="13"/>`;
       s += `<text class="csum" x="${x + 6}" y="${y + 13}">${html}</text>`;
       if (cg.par) { const mx = x + 3 + t.length * 7 + 5 + 7; s += cg.par === 3 ? `<path d="M${mx},${y + 4.5}L${mx + 5},${y + 9.5}L${mx},${y + 14.5}L${mx - 5},${y + 9.5}Z" fill="#b9b9b9" stroke="#8a8a8a" stroke-width="0.8"/>` : cg.par === 1 ? `<circle cx="${mx}" cy="${y + 9.5}" r="4.2" fill="#b9b9b9" stroke="#8a8a8a" stroke-width="0.8"/>` : `<rect x="${mx - 4}" y="${y + 5.5}" width="8" height="8" fill="#b9b9b9" stroke="#8a8a8a" stroke-width="0.8"/>`; }
@@ -7709,6 +8160,8 @@ function renderBoard() {
     { const hd = p.hid && p.hid.find(h => h.i === i); if (hd) s += `<text x="${gx(colOf(i)) + 5}" y="${gy(rowOf(i)) + 17}" text-anchor="start" style="font-size:16px;font-weight:800;fill:#8a3fc0">${hd.k === 's' ? '±' + hd.v : hd.v > 0 ? '+?' : '−?'}</text>`; }
     { const fk = p.t30 && p.fq && p.fq.find(r => r.i === i); if (fk) s += `<circle cx="${gx(colOf(i)) + 11}" cy="${gy(rowOf(i)) + 11}" r="9" style="fill:#fff;stroke:#0f8f8f;stroke-width:2"/><text x="${gx(colOf(i)) + 11}" y="${gy(rowOf(i)) + 15}" text-anchor="middle" style="font-size:12px;font-weight:800;fill:#0b6e6e">${fk.n}</text>`; }
     { const rk = p.s9 && p.ranks && p.ranks.find(r => r.i === i); if (rk) s += `<text x="${gx(colOf(i)) + CELL - 5}" y="${gy(rowOf(i)) + 14}" text-anchor="end" style="font-size:12px;font-weight:800;fill:#8a3fc0">#${rk.k}</text>`; }
+    const lgd = p.cipher && p.cipher.lg ? p.cipher.lg[i] : undefined, lgLet = lgd !== undefined ? p.cipher.key[lgd] : null;
+    if (lgLet) s += `<rect x="${gx(colOf(i)) + 2}" y="${gy(rowOf(i)) + 2}" width="${CELL - 4}" height="${CELL - 4}" rx="6" style="fill:rgba(18,149,127,.13);stroke:#12957f;stroke-width:1.5;pointer-events:none"/>`;
     if (p.givens[i]) s += `<text class="gv" x="${x}" y="${y + 1}">${fmtD(p.givens[i] - ZD)}</text>`;
     else if (P && P.vals[i]) s += `<text class="ev" x="${x}" y="${y + 1}">${fmtD(P.vals[i] - ZD)}</text>`;
     else if (sol && sol[i]) s += `<text class="sv" x="${x}" y="${y + 1}">${fmtD(sol[i] - ZD)}</text>`;
@@ -7724,6 +8177,12 @@ function renderBoard() {
         s += `<text class="cd${dead ? ' bad' : ''}${struck ? ' elim' : ''}"${is9(p) ? ` style="font-size:${big ? 10 : 11}px"` : ''} x="${gx(colOf(i)) + CELL * (0.22 + 0.28 * (stdSg ? (d <= 3 ? d - 1 : d - 5) : (d - 1) % 3))}" y="${gy(rowOf(i)) + CELL * (big ? 0.2 + 0.2 * (((d - 1) / 3) | 0) : is9(p) ? 0.26 + 0.24 * (((d - 1) / 3) | 0) : stdSg ? 0.38 + 0.28 * (d <= 3 ? 0 : 1) : 0.38 + 0.28 * (((d - 1) / 3) | 0))}">${fmtD(d - ZD)}</text>`;
       }
     }
+    if (lgLet) {
+      const dk = cipherDecoded()[lgLet], shown = (P && P.vals[i]) || (sol && sol[i]), tag = dk === undefined ? lgLet : `${lgLet}=${dk}`;
+      if (!shown && !(P && P.cands[i])) s += `<text class="gv" x="${x}" y="${y + 1}" style="fill:#0d6f5f">${esc(lgLet)}</text>`;
+      if (shown || (P && P.cands[i]) || dk !== undefined) s += `<text x="${gx(colOf(i)) + 5}" y="${gy(rowOf(i)) + 14}" text-anchor="start" style="font-size:12px;font-weight:800;fill:#0d6f5f;pointer-events:none">${esc(tag)}</text>`;
+    }
+    { const exk = p.cipher && p.cipher.ex ? p.cipher.ex.cells.indexOf(i) : -1; if (exk >= 0) s += `<circle cx="${gx(colOf(i)) + CELL - 12}" cy="${gy(rowOf(i)) + CELL - 12}" r="9" style="fill:#fff;stroke:#c2410c;stroke-width:1.6;pointer-events:none"/><text x="${gx(colOf(i)) + CELL - 12}" y="${gy(rowOf(i)) + CELL - 8}" text-anchor="middle" style="font-size:12px;font-weight:800;fill:#c2410c;pointer-events:none">${exk + 1}</text>`; }
   }
   // group marks: small blue digits along the top of each open cell in the group
   for (let i = 0; i < NN; i++) if (gs.marks[i] && !p.givens[i] && !(P && P.vals[i])) for (let d = 1; d <= DG; d++) if (gs.marks[i] & bit(d))
@@ -7957,11 +8416,12 @@ function renderBoard() {
       const x0 = app.view.x + (app.view.w - (inRow * BW + (inRow - 1) * GAP)) / 2;
       boxes.push({ L, x: x0 + col * (BW + GAP), y: top + row * (BH + GAP), w: BW, h: BH });
     });
-    const dec = (P && P.cnotes) || {}, hints = p.cipher.hints || {};
+    const dec = (P && P.cnotes) || {}, hints = p.cipher.hints || {}, badL = cipherBad(), trs = p.cipher.traits || {};
     boxes.forEach(b => {
       const e = dec[b.L], hv = b.L in hints ? hints[b.L] : null, mx = b.x + b.w / 2, my = b.y + b.h / 2;
-      s += `<rect class="obox cbox${app.cipherSel === b.L ? ' sel' : ''}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6"/>`;
+      s += `<rect class="obox cbox${app.cipherSel === b.L ? ' sel' : ''}${(P && P.wrong && P.wrong.has('cipher:' + b.L)) || badL.has(b.L) ? ' wrong' : ''}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6"/>`;
       s += `<text class="rtag" x="${b.x + 5}" y="${b.y + 14}">${b.L}</text>`;
+      if (trs[b.L]) s += `<text x="${mx}" y="${b.y + b.h - 4}" text-anchor="middle" style="font-size:10px;font-weight:800;fill:#8a3fc0;pointer-events:none">${trs[b.L]}</text>`;
       if (hv != null) s += `<text class="rval" x="${mx}" y="${my + 8}">${hv}</text>`;
       else if (e && typeof e.v === 'number') s += `<text class="rval ent" x="${mx}" y="${my + 8}">${e.v}</text>`;
       else if (e && e.c.length) {
@@ -8088,7 +8548,7 @@ function assistOverlay() {
 }
 function renderAssist() {
   const A = app.assist, box = $('#assistBox'); if (!box) return;
-  box.hidden = is9(app.puzzle); if (is9(app.puzzle)) { A.cur = null; return; }   // the step-by-step helper assumes 1-6 and full rows
+  box.hidden = is9(app.puzzle) || !!app.puzzle.fog; if (box.hidden) { A.cur = null; return; }   // the helper would reveal what the fog hides   // the step-by-step helper assumes 1-6 and full rows
   $('#assistOn').checked = A.on; $('#assistBody').hidden = !A.on;
   $('#assistLvl').value = A.level; $('#assistLvlName').textContent = AS_LEVELS[A.level - 1];
   const out = $('#asOut'), P = app.play, p = app.puzzle;
@@ -8112,8 +8572,29 @@ function renderAssist() {
 // letters a puzzle's clues use, and what the player's notes (or revealed hints) have settled so far
 function cipherLetters(p) {
   const s = new Set(); if (!p.cipher) return [];
-  X.cipherClues(p).forEach(c => X.cipherWord(c.v, p.cipher.key).split('').forEach(ch => { if (/[A-J]/.test(ch)) s.add(ch); }));
+  X.cipherClues(p).forEach(c => X.cipherWord(c.v, p.cipher.key).split('').forEach(ch => { if (!/\d/.test(ch)) s.add(ch); }));
+  Object.values(p.cipher.lg || {}).forEach(d => s.add(p.cipher.key[d]));
+  Object.keys(p.cipher.traits || {}).forEach(L => s.add(L)); Object.keys(p.cipher.hints || {}).forEach(L => { if (!/\d/.test(L)) s.add(L); });
+  (p.cipher.rels || []).forEach(r => r.l.forEach(L => s.add(L)));
   return Array.from(s).sort();
+}
+// letters the clues use that are not yet pinned (missing) or pinned to the wrong digit (wrong), judged against the puzzle's key
+function cipherProblems(p) {
+  const out = { missing: [], wrong: [] }; if (!p.cipher) return out;
+  const P = app.play, N0 = (P && P.cnotes) || {}, hints = p.cipher.hints || {};
+  cipherLetters(p).forEach(L => {
+    const v = L in hints ? hints[L] : (N0[L] && typeof N0[L].v === 'number' ? N0[L].v : null);
+    if (v == null) out.missing.push(L); else if (v !== p.cipher.key.indexOf(L)) out.wrong.push(L);
+  });
+  return out;
+}
+// letters whose pinned digit already breaks a trait or a fully pinned relation
+function cipherBad() {
+  const p = app.puzzle, out = new Set(); if (!p.cipher) return out;
+  const dec = cipherDecoded(), tr = p.cipher.traits || {};
+  Object.keys(tr).forEach(L => { if (L in dec && !X.cipherTraitOK(tr[L], dec[L])) out.add(L); });
+  (p.cipher.rels || []).forEach(r => { if (X.cipherRelHolds(r, L => (L in dec ? dec[L] : null)) === false) r.l.forEach(L => out.add(L)); });
+  return out;
 }
 function cipherDecoded() {
   const p = app.puzzle, out = {}; if (!p.cipher) return out;
@@ -8143,6 +8624,7 @@ function conflictModel() {
     for (const ch of String(c.v)) { const L = key[+ch]; if (/\d/.test(L)) n += L; else if (L in dec) n += dec[L]; else { ok = false; break; } }
     c.set(q, ok ? (c.ls ? n : +n) : (c.cage ? null : ''));
   });
+  Object.keys(p.cipher.lg || {}).forEach(i => { const L = key[p.cipher.lg[i]]; if (L in dec) { const cd = dec[L] + X.offsetOf(q); if (X.inPool(q, cd)) q.givens[+i] = cd; } });
   const m = X.compile(q); app.cmodel = { puz: p, key: dk, m, q }; return m;
 }
 function renderMeta() {
@@ -8166,7 +8648,7 @@ const TOOLS = [
   { g: 'Hidden lines', t: [['turtle', 'Turtle start'], ['tsnake', 'Hidden thermo'], ['hwhisper', 'Hidden whispers'], ['harrow', 'Hidden arrow'], ['hrenban', 'Hidden renban'], ['hparity', 'Hidden parity'], ['hentropic', 'Hidden entropic']] },
   { g: 'Cells', t: [['given', 'Given digit'], ['hole', 'Hole'], ['rank', 'Rank given'], ['freq', 'Frequency circle (1–6)'], ['mwin', 'Magic window'], ['hsign', 'Hidden sign (±n)'], ['hmag', 'Hidden magnitude (+/−)'], ['even', 'Even'], ['odd', 'Odd'], ['emax', 'Peak'], ['emin', 'Valley'], ['clone', 'Clone region'], ['ccirc', 'Counting circle'], ['hop', 'Hop arrow'], ['axia', 'Axia cell'], ['echo', 'Echo arrow'], ['crowd', 'Crowd cell'], ['spin', 'Spinner'], ['pk', 'Projected dot'], ['loc', 'Six locator'], ['region', 'Region']] },
   { g: 'Sums', t: [['cage', 'Killer cage'], ['spcage', 'Sum+product cage'], ['arrow', 'Arrow'], ['clue', 'Outside clue'], ['quad', 'Quadruple'], ['cmax', 'Corner arrow'], ['bat', 'Battenburg']] },
-  { g: 'Lines', t: [['thermo', 'Thermo'], ['whisper', 'Whisper'], ['renban', 'Renban'], ['palindrome', 'Palindrome'], ['between', 'Between'], ['regsum', 'Region sum'], ['parity', 'Parity'], ['entropic', 'Entropic'], ['modular', 'Modular'], ['zigzag', 'Zigzag'], ['zipper', 'Zipper'], ['darrow', 'Double arrow'], ['slow', 'Slow thermo'], ['nabner', 'Nabner'], ['samepar', 'Same-parity'], ['compline', 'Complement line'], ['mountain', 'Mountain'], ['gap', 'Equal gap'], ['lots', 'Greater Lots'], ['esplit', 'Equal split'], ['pointing', 'Pointing'], ['prodarrow', 'Product arrow'], ['sumgap', 'Sum-gap'], ['zerosum', 'Zero-sum'], ['cloneline', 'Clone lines'], ['tiedline', 'Tied lines'], ['turnline', 'Turn line'], ['lrule', 'Edit line rules']] },
+  { g: 'Lines', t: [['thermo', 'Thermo'], ['whisper', 'Whisper'], ['renban', 'Renban'], ['palindrome', 'Palindrome'], ['between', 'Between'], ['regsum', 'Region sum'], ['parity', 'Parity'], ['entropic', 'Entropic'], ['modular', 'Modular'], ['zigzag', 'Zigzag'], ['zipper', 'Zipper'], ['darrow', 'Double arrow'], ['slow', 'Slow thermo'], ['nabner', 'Nabner'], ['samepar', 'Same-parity'], ['nline', '1–N line'], ['compline', 'Complement line'], ['mountain', 'Mountain'], ['gap', 'Equal gap'], ['lots', 'Greater Lots'], ['esplit', 'Equal split'], ['pointing', 'Pointing'], ['prodarrow', 'Product arrow'], ['sumgap', 'Sum-gap'], ['zerosum', 'Zero-sum'], ['cloneline', 'Clone lines'], ['tiedline', 'Tied lines'], ['turnline', 'Turn line'], ['lrule', 'Edit line rules']] },
   { g: 'Lines outside the grid', t: [['oline', 'Outside line']] },
   { g: 'Between two cells', t: [['cons', 'Consecutive bar'], ['white', 'White dot'], ['black', 'Black dot'], ['X', 'X (10)'], ['V', 'V (5)'], ['gt', 'Greater-than'], ['nwhite', 'Numbered white'], ['nblack', 'Numbered black'], ['prime', 'Prime dot'], ['opp', 'Opposite dot'], ['far', 'Far bar'], ['wsum', 'W-Sum arrow'], ['throw', 'Thrown Sum arrow'], ['sling', 'Slingshot arrow'], ['tsling', 'Turning slingshot arrow']] },
   { g: 'Shading', t: [['paint', 'Paint cells'], ['mkc', 'Circle (island)'], ['mks', 'Square (water)'], ['sncnt', 'Snake count']] },
@@ -8220,7 +8702,8 @@ const HINTS = {
   prodarrow: 'Drag from the circle along the arrow, three or more cells. The digits after the circle multiply to the digit in the circle.',
   zerosum: 'Drag along two to five cells (Signed digits only). The digits on the line add up to 0; digits may repeat when the cells share no row, column or box.',
   sumgap: 'Drag from the circled cell along the line, three or more cells. Every pair of neighbors on the line differs by exactly the digit in the circle.',
-  compline: 'Drag along a line of 2 or more cells. Neighboring digits add up to 10, so the line alternates between a digit and its complement (1 and 9, 2 and 8, 3 and 7, 4 and 6, 5 and 5). Bend the line so a repeated digit falls on cells that cannot see each other.',
+  nline: 'Drag along a line of 2 or more cells. A line of N cells holds the digits 1 to N exactly once each, in any order. On a 6-digit grid the longest useful line has 6 cells; on a 1–9 grid it can have up to 9.',
+  compline: 'Drag along a line of 2 or more cells. Neighboring digits add up to 10 on the nine-digit grids (1 and 9, 2 and 8, 3 and 7, 4 and 6, 5 and 5) and to 7 on the regular 1\u20136 grid (1 and 6, 2 and 5, 3 and 4), so the line alternates between a digit and its complement. Bend the line so a repeated digit falls on cells that cannot see each other.',
   mwin: 'Sum Thirty: click a cell to place a 3×3 magic window with that cell at its top-left, or at the nearest position that fits. The window holds 1–9 once each and every row, column and long diagonal adds up to 15. Click the same window again to remove it.',
   samepar: 'Drag along a line of 2 or more cells. Every digit on it has the same parity: all odd or all even.',
   nabner: 'Drag along a line of 2 or 3 cells. No two digits on it are the same or consecutive.',
@@ -8285,10 +8768,9 @@ function renderEditAux() {
   $$('.rsw').forEach(b => b.classList.toggle('on', +b.dataset.rg === app.paint));
   document.body.dataset.grid = is9(p) ? 'quad' : 'std';
   if (is9(p) && !QUAD_TOOLS.includes(app.tool)) app.tool = 'given';
-  $$('#tools .tbtn').forEach(b => { b.hidden = (!!is9(p) && !QUAD_TOOLS.includes(b.dataset.tool)) || (b.dataset.tool === 'rank' && !p.s9) || (b.dataset.tool === 'freq' && !p.t30) || (b.dataset.tool === 'mwin' && !p.t30) || (b.dataset.tool === 'compline' && !is9(p)) || (['opp', 'hsign', 'hmag'].includes(b.dataset.tool) && !p.signed); });
+  $$('#tools .tbtn').forEach(b => { b.hidden = (!!is9(p) && !QUAD_TOOLS.includes(b.dataset.tool)) || (b.dataset.tool === 'rank' && !p.s9) || (b.dataset.tool === 'freq' && !p.t30) || (b.dataset.tool === 'mwin' && !p.t30) || (['opp', 'hsign', 'hmag'].includes(b.dataset.tool) && !p.signed); });
   if (!p.s9 && app.tool === 'rank') app.tool = 'given';
   if (!p.t30 && (app.tool === 'freq' || app.tool === 'mwin')) app.tool = 'given';
-  if (!is9(p) && app.tool === 'compline') app.tool = 'given';
   $('#cageSum').max = is9(p) ? 45 : 21;
   $('#dotNum').max = is9(p) ? 9 : 6;
   $$('#tools .tgroup').forEach(gr => { gr.hidden = !!is9(p) && !gr.querySelector('.tbtn:not([hidden])'); });
@@ -8348,7 +8830,7 @@ function ringOptions(r, c) {
   const side = r === -1 ? 'T' : r === N ? 'B' : c === -1 ? 'L' : 'R';
   const corner = (r < 0 || r >= N) && (c < 0 || c >= N);
   if (!corner) {
-    out.push({ kind: 'xs', label: 'X-Sum' }, { kind: 'ws', label: 'W-Sum' }, { kind: 'sw', label: 'Sandwich' }, { kind: 'xw', label: 'X-Sum + Sandwich' }, { kind: 'xn', label: 'Numbered Rooms + X-Sum' }, { kind: 'xsn', label: 'X-Sum + Sandwich + Numbered Rooms' }, { kind: 'sn', label: 'Numbered Rooms + Sandwich' }, { kind: 'sk', label: 'Skyscraper' }, { kind: 'nr', label: 'Numbered Rooms' }, { kind: 'fr', label: 'Frame sum' }, { kind: 'th', label: 'Thrown Sum' }, { kind: 'rs', label: 'Rossini (1 rises inward, 2 falls)' }, { kind: 'tu', label: 'Turtle route length (3-9)' });
+    out.push({ kind: 'xs', label: 'X-Sum' }, { kind: 'ws', label: 'W-Sum' }, { kind: 'sw', label: 'Sandwich' }, { kind: 'xw', label: 'X-Sum + Sandwich' }, { kind: 'xn', label: 'Numbered Rooms + X-Sum' }, { kind: 'xsn', label: 'X-Sum + Sandwich + Numbered Rooms' }, { kind: 'sn', label: 'Numbered Rooms + Sandwich' }, { kind: 'sk', label: 'Skyscraper' }, { kind: 'nr', label: 'Numbered Rooms' }, { kind: 'nc2', label: 'Chained Rooms (2 hops)' }, { kind: 'nc3', label: 'Chained Rooms (3 hops)' }, { kind: 'co', label: 'Coordinate Rooms' }, { kind: 'fr', label: 'Frame sum' }, { kind: 'th', label: 'Thrown Sum' }, { kind: 'rs', label: 'Rossini (1 rises inward, 2 falls)' }, { kind: 'tu', label: 'Turtle route length (3-9)' });
   }
   for (const dr of [-1, 1]) for (const dc of [-1, 1]) {
     if (!inCell(r + dr, c + dc)) continue;
@@ -8395,19 +8877,19 @@ function applyRing() {
   touch(true);
 }
 
-function renderAll() { X.setDigits(app.puzzle); renderBoard(); renderMeta(); renderEditAux(); renderAssist(); saveProgress(); }
+function renderAll() { X.setDigits(app.puzzle); renderBoard(); renderMeta(); renderCipherPanel(); renderEditAux(); renderAssist(); saveProgress(); }
 
 /* ---------- outside clue notes ---------- */
 /* outside-clue value limits; signed digits allow negative sums and Add Zero allows a 0 */
 function kindRange(kind) {
   const p = app.puzzle, base = KIND_RANGE[kind];
-  if (p && p.signed) { const B = Math.max(Math.abs(X.minDig()), X.maxDig()) * N; return kind === 'nr' ? [X.minDig(), X.maxDig()] : kind === 'sk' || kind === 'ms' || kind === 'ab' ? base : [-B, B]; }
+  if (p && p.signed) { const B = Math.max(Math.abs(X.minDig()), X.maxDig()) * N; return kind === 'nr' || kind === 'nc2' || kind === 'nc3' || kind === 'co' ? [X.minDig(), X.maxDig()] : kind === 'sk' || kind === 'ms' || kind === 'ab' ? base : [-B, B]; }
   if (p && p.zero && (kind === 'xs' || kind === 'sw' || kind === 'lk')) return [0, base[1]];
-  if (p && (p.zero || (p.holes && p.holes.length)) && kind === 'nr') return [X.minDig(), X.maxDig()];
+  if (p && (p.zero || (p.holes && p.holes.length)) && (kind === 'nr' || kind === 'nc2' || kind === 'nc3' || kind === 'co')) return [X.minDig(), X.maxDig()];
   return base;
 }
-const KIND_RANGE = { ms: [6, 24], ab: [1, 9], wn: [1, 6], xs: [1, 21], sw: [0, 14], sk: [1, 6], nr: [1, 6], lk: [1, 36] };
-const KIND_NAME = { ms: 'Missing sum', ab: 'Absent digit', wn: 'W-Sum room number', xs: 'X-sum', sw: 'Sandwich', sk: 'Skyscraper', nr: 'Numbered Rooms', lk: 'Little Killer' };
+const KIND_RANGE = { ms: [6, 24], ab: [1, 9], wn: [1, 6], xs: [1, 21], sw: [0, 14], sk: [1, 6], nr: [1, 6], nc2: [1, 6], nc3: [1, 6], co: [1, 6], lk: [1, 36] };
+const KIND_NAME = { ms: 'Missing sum', ab: 'Absent digit', wn: 'W-Sum room number', xs: 'X-sum', sw: 'Sandwich', sk: 'Skyscraper', nr: 'Numbered Rooms', nc2: 'Chained Rooms', nc3: 'Chained Rooms', co: 'Coordinate Rooms', lk: 'Little Killer' };
 function noteCell(r, c) {
   const p = app.puzzle;
   const wcl = p.clues.find(q => q.r === r && q.c === c);
@@ -8457,6 +8939,31 @@ function renderPalette() {
     b.classList.toggle('on', !!(P && cells.length && cells.every(i => (cellMask(i, false) >> k) & 1)));
   });
 }
+/* word key and extraction finale: a theme hint and a guess box for the key word, and the marked cells' message once the grid is solved */
+function renderCipherPanel() {
+  const p = app.puzzle, el = $('#cipherPanel'); if (!el) return;
+  const c = p && p.cipher, show = !!(c && (c.word || c.ex || (c.rels && c.rels.length))) && app.tab !== 'edit';
+  el.hidden = !show; if (!show) return;
+  $('#cpHint').innerHTML = c.word ? `The key is ${c.phrase ? 'a phrase of ' + c.phrase.split(' ').length + ' words (' + c.phrase.split(' ').map(w => w.length).join(', ') + ' letters)' : 'a 10-letter word'} with no repeated letter. Its first letter stands for 0, the second for 1, and so on up to 9.${c.hint ? ' Theme: <b>' + esc(c.hint) + '</b>.' : ''} Guessing it pins every letter.` : '';
+  $('#cpGuess').hidden = !c.word;
+  { // phrase blanks: letters shown in place are the pinned ones
+    const hs = c.hints || {}; let pat = '';
+    if (c.word && c.phrase && Object.keys(hs).length) { let k = 0; pat = c.phrase.split('').map(ch => ch === ' ' ? '\u2003' : (c.key[k] in hs ? c.key[k++] : (k++, '_'))).join(' '); }
+    const fmt = r => r.t === 'lt' ? `${r.l[0]} < ${r.l[1]}` : r.t === 'sum' ? `${r.l[0]} = ${r.l[1]} + ${r.l[2]}` : r.t === 'diff' ? `|${r.l[0]} \u2212 ${r.l[1]}| = ${r.n}` : `${r.l[0]} = 2 \u00d7 ${r.l[1]}`;
+    $('#cpRel').innerHTML = (pat ? `Phrase so far: <b style="letter-spacing:.08em">${esc(pat)}</b>. ` : '') + (c.rels && c.rels.length ? `Letter relations: <b>${c.rels.map(r => esc(fmt(r))).join(' \u00b7 ')}</b>.` : '');
+  }
+  const P = app.play, done = !!(P && P.solved);
+  $('#cpEx').innerHTML = c.ex ? (done ? `Marked cells 1 to ${c.ex.cells.length}, read through the key, spell <b>${esc(c.ex.word)}</b>.` : `Solve the grid, then read the ${c.ex.cells.length} numbered cells in order through the key. They spell a word.`) : '';
+}
+function cipherGuess() {
+  const p = app.puzzle, P = app.play, w = ($('#cpWord').value || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (!p.cipher || !p.cipher.word || !w || !P) return;
+  if (w !== p.cipher.key) { flash('That is not the key.', 'warn'); return; }
+  pushUndo(); P.cnotes = P.cnotes || {};
+  for (let d = 0; d < 10; d++) P.cnotes[p.cipher.key[d]] = { v: d, c: [] };
+  $('#cpWord').value = ''; flash('That is the key. Every letter is pinned.');
+  if (!P.solved && effGrid(true).every(x => x)) afterPlayChange(); else renderAll();
+}
 function cipherApply(mode) {
   const L = app.cipherSel, inp = $('#rnVal'), v = parseInt(inp.value, 10);
   if (!L) return;
@@ -8466,7 +8973,7 @@ function cipherApply(mode) {
   if (mode === 'pencil') { const j = e.c.indexOf(v); if (j >= 0) e.c.splice(j, 1); else { e.c.push(v); e.c.sort((a, b) => a - b); } }
   else e.v = e.v === v ? null : v;
   if (e.v == null && !e.c.length) delete P.cnotes[L];
-  inp.value = ''; flash(''); renderAll();
+  inp.value = ''; flash(''); if (!P.solved && effGrid(true).every(x => x)) afterPlayChange(); else renderAll();
 }
 function ringApply(mode) {
   if (app.cipherSel) return cipherApply(mode);
@@ -8481,10 +8988,10 @@ function ringApply(mode) {
   else e.v = e.v === v ? 0 : v;
   if (!e.v && !e.c.length) delete P.ring[key];
   inp.value = ''; P.wrong.clear(); flash('');
-  if (!P.solved && effGrid().every(x => x)) afterPlayChange(); else renderAll();
+  if (!P.solved && effGrid(true).every(x => x)) afterPlayChange(); else renderAll();
 }
 function ringClear() {
-  if (app.cipherSel) { const P = app.play; if (P.cnotes && P.cnotes[app.cipherSel]) { pushUndo(); delete P.cnotes[app.cipherSel]; renderAll(); } return; }
+  if (app.cipherSel) { const P = app.play; if (P.cnotes && P.cnotes[app.cipherSel]) { pushUndo(); delete P.cnotes[app.cipherSel]; if (!P.solved && effGrid(true).every(x => x)) afterPlayChange(); else renderAll(); } return; }
   const rs = app.ringSel; if (!rs) return;
   const P = app.play, key = (rs.n ? 'n:' : '') + rs.r + ',' + rs.c; if (!P.ring[key]) return;
   pushUndo(); delete P.ring[key]; P.wrong.clear(); renderAll();
@@ -8544,7 +9051,7 @@ function setPaint(i, k, add) {
 }
 const adj8 = (a, b) => a !== b && Math.abs(rowOf(a) - rowOf(b)) <= 1 && Math.abs(colOf(a) - colOf(b)) <= 1;
 const adj4 = (a, b) => Math.abs(rowOf(a) - rowOf(b)) + Math.abs(colOf(a) - colOf(b)) === 1;
-const LINE_TOOLS = ['compline', 'thermo', 'arrow', 'whisper', 'renban', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum'];
+const LINE_TOOLS = ['nline', 'compline', 'thermo', 'arrow', 'whisper', 'renban', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'zerosum'];
 const curRules = () => { const t = app.tool; if (SOLO_LINES.includes(t)) return [t]; return LINE_TOOLS.includes(t) ? [t].concat(app.extras.filter(x => x !== t)) : [t]; };
 const comboCache = {};
 function comboNote(types) {
@@ -8944,7 +9451,7 @@ function onUp() {
     const rules = curRules(), need = rules.includes('between') || rules.includes('entropic') || rules.includes('modular') || rules.includes('zigzag') || rules.includes('zipper') || rules.includes('darrow') || rules.includes('mountain') || rules.includes('gap') || rules.includes('lots') || rules.includes('esplit') || rules.includes('pointing') || rules.includes('prodarrow') || rules.includes('sumgap') || rules.includes('turnline') ? 3 : 2;
     if (rules[0] === 'turnline' && d.path.length >= 3 && d.path.some((c, k) => k && Math.abs(rowOf(c) - rowOf(d.path[k - 1])) + Math.abs(colOf(c) - colOf(d.path[k - 1])) !== 1)) { renderBoard(); flash('Turn lines move one cell at a time, up, down, left or right (no diagonal steps), so every bend is a left or right turn.', 'warn'); return; }
     if (rules[0] === 'nabner' && d.path.length > 3) { renderBoard(); flash('Nabner lines hold at most 3 cells, because 1 to 6 has no four digits that all differ by 2 or more.', 'warn'); return; }
-    if (['darrow', 'slow', 'nabner', 'samepar', 'compline', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'turnline'].includes(rules[0]) && d.path.length >= need && !X.lineFeasible([rules[0]], d.path.length, (p.opts.whisperDiff || (is9(p) ? 5 : 4)), d.path, p.regions)) { renderBoard(); flash('No digits fit a ' + RULE_LABEL[rules[0]] + ' line on these cells, because cells in the same row, column or region cannot repeat. Try another path.', 'warn'); return; }
+    if (['darrow', 'slow', 'nabner', 'samepar', 'nline', 'compline', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'sumgap', 'turnline'].includes(rules[0]) && d.path.length >= need && !X.lineFeasible([rules[0]], d.path.length, (p.opts.whisperDiff || (is9(p) ? 5 : 4)), d.path, p.regions)) { renderBoard(); flash('No digits fit a ' + RULE_LABEL[rules[0]] + ' line on these cells, because cells in the same row, column or region cannot repeat. Try another path.', 'warn'); return; }
     if (rules[0] === 'zipper' && d.path.length >= 3) {
       if (d.path.length % 2 === 0) { renderBoard(); flash('Zipper lines need an odd number of cells (3, 5 or 7), so there is a middle cell.', 'warn'); return; }
       if (!X.lineFeasible(['zipper'], d.path.length, (p.opts.whisperDiff || (is9(p) ? 5 : 4)), d.path, p.regions)) { renderBoard(); flash('No digits fit a zipper on these cells, because cells in the same row, column or region cannot repeat. Try another path.', 'warn'); return; }
@@ -9088,20 +9595,20 @@ const SOFT = [['diag', 'antiknight'], ['diag', 'antiking'], ['diag', 'disjoint']
   ['nonconsecutive', 'diag'], ['nonconsecutive', 'antiknight'], ['nonconsecutive', 'antiking'], ['nonconsecutive', 'disjoint']];
 const SHADING_EXCL = ['nurikabe', 'shadeline', 'shaderenban', 'yinyang', 'caves', 'snake'];
 /* variants available on the Quad Quattro (1-9) grid so far */
-const ZERO_OK = new Set(['wsum', 'outwsum', 'looksay', 'lssum', 'mysterycage', 'outxsum', 'outsandwich', 'outsky', 'outrooms', 'turtle', 'turtleout', 'tsnake', 'hwhisper', 'harrow', 'hrenban', 'hparity', 'hentropic', 'zipper', 'cloneline', 'tiedline', 'clone', 'duality', 'frame', 'rossini', 'quad', 'range', 'prodsum', 'rellik', 'cipher', 'lots', 'esplit', 'ksplit', 'regsum', 'sumgap', 'prodarrow', 'dualarrow', 'zigzag', 'prime', 'evens', 'paritycage', 'locator', 'balanced', 'bat', 'cmax', 'extremes', 'crowd', 'spin', 'nurikabe', 'shadeline', 'shaderenban', 'yinyang', 'caves', 'snake', 'wrap', 'irregular', 'hop', 'echo', 'axia', 'pointing', 'sling', 'ladder', 'tsling', 'pk', 'thrown', 'countcircles', 'diag', 'antiknight', 'antiking', 'disjoint', 'windows', 'nonconsecutive', 'consecutive', 'kropki', 'kropkin', 'xv', 'inequality', 'far', 'product', 'sumprod', 'evenodd', 'killer', 'arrow', 'darrow', 'littlekiller', 'xsum', 'sandwich', 'roomnumbers', 'skyscraper', 'thermo', 'slow', 'whisper', 'renban', 'palindrome', 'between', 'nabner', 'samepar', 'parity', 'mountain', 'gap', 'pole', 'twofive', 'rankgiven', 'census', 'missum', 'absent']);   // rules whose solver and generator handle the digit 0
-const SIGNED_OK = new Set(Array.from(ZERO_OK).filter(k => k !== 'ladder' && k !== 'tsling').concat(['turnline', 'entropic', 'modular']));   // rules rebuilt for negative digits (value-order groups)
+const ZERO_OK = new Set(['fog', 'chainrooms', 'coordrooms', 'wsum', 'outwsum', 'looksay', 'lssum', 'mysterycage', 'outxsum', 'outsandwich', 'outsky', 'outrooms', 'turtle', 'turtleout', 'tsnake', 'hwhisper', 'harrow', 'hrenban', 'hparity', 'hentropic', 'zipper', 'cloneline', 'tiedline', 'clone', 'duality', 'frame', 'rossini', 'quad', 'range', 'prodsum', 'rellik', 'cipher', 'lots', 'esplit', 'ksplit', 'regsum', 'sumgap', 'prodarrow', 'dualarrow', 'zigzag', 'prime', 'evens', 'paritycage', 'locator', 'balanced', 'bat', 'cmax', 'extremes', 'crowd', 'spin', 'nurikabe', 'shadeline', 'shaderenban', 'yinyang', 'caves', 'snake', 'wrap', 'irregular', 'hop', 'echo', 'axia', 'pointing', 'sling', 'ladder', 'tsling', 'pk', 'thrown', 'countcircles', 'diag', 'antiknight', 'antiking', 'disjoint', 'windows', 'nonconsecutive', 'consecutive', 'kropki', 'kropkin', 'xv', 'inequality', 'far', 'product', 'sumprod', 'evenodd', 'killer', 'arrow', 'darrow', 'littlekiller', 'xsum', 'sandwich', 'roomnumbers', 'skyscraper', 'thermo', 'slow', 'whisper', 'renban', 'oneton', 'palindrome', 'between', 'nabner', 'samepar', 'parity', 'mountain', 'gap', 'pole', 'twofive', 'rankgiven', 'census', 'missum', 'absent']);   // rules whose solver and generator handle the digit 0
+const SIGNED_OK = new Set(Array.from(ZERO_OK).filter(k => k !== 'ladder' && k !== 'tsling' && k !== 'oneton').concat(['turnline', 'entropic', 'modular']));   // rules rebuilt for negative digits (value-order groups)
 const HOLES_OK = new Set(Array.from(ZERO_OK).filter(k => !['prodsum', 'sandwich', 'pole', 'twofive', 'missum', 'absent', 'hop', 'echo', 'axia', 'pointing', 'sling', 'ladder', 'tsling', 'pk', 'thrown', 'countcircles', 'nurikabe', 'shadeline', 'shaderenban', 'yinyang', 'caves', 'snake', 'locator', 'balanced', 'bat', 'spin', 'cmax', 'crowd', 'extremes', 'frame', 'rossini', 'quad', 'cipher', 'clone', 'turtle', 'turtleout', 'tsnake', 'hwhisper', 'harrow', 'hrenban', 'hparity', 'hentropic', 'outxsum', 'outsandwich', 'outsky', 'outrooms', 'wsum', 'outwsum'].includes(k)));   // Pole and Two-Five need a first digit in every line, Sandwich needs a 1 and a 6, and Missing/Absent assume a full line
 const SIGNED_NEED = new Set(['opposite', 'hiddensign', 'hiddenmag', 'zerosum', 'signpattern']);   // rules that only exist with negative digits
 const sg = k => k === 'signed' || SIGNED_NEED.has(k);
 const QUAD_ONLY = new Set(['missum', 'absent']);
 const T30_NEW = new Set(['oddcount', 'highcount', 'freqcircle', 'tenmirror', 'tenmirrorh', 'tenmirrorv', 'magicwin']);
-const NINE_ONLY = new Set(['complement']);   // needs the digits 1–9 (a pair that adds up to 10)   // Sum Thirty only
+const NINE_ONLY = new Set([]);   // needs the digits 1–9 (a pair that adds up to 10)   // Sum Thirty only
 const T30_ONLY = new Set(['oddcount', 'highcount', 'freqcircle', 'tenmirror', 'tenmirrorh', 'tenmirrorv', 'magicwin', 'frame']);   // Sum Thirty rules that the other 1–9 grids do not offer
 const T30_OUT = new Set(['pole', 'twofive', 'zero', 'signed', 'holes', 'opposite', 'hiddensign', 'hiddenmag', 'zerosum', 'signpattern', 'missum', 'absent']);   // Sum Thirty keeps its own sum rule, so no Add Zero / Signed / Holes, and Pole / Two-Five and the Quad-only clues stay out
 const S9_ONLY = new Set(['rankgiven', 'census']);   // Six of Nine rules about the hidden digit set   // rules that rely on a line leaving out three of nine digits
-const QUAD_OK = new Set(['complement', 'wrap', 'zero', 'holes', 'signed', 'opposite', 'hiddensign', 'hiddenmag', 'zerosum', 'signpattern', 'rankgiven', 'census', 'missum', 'absent', 'pole', 'twofive', 'killer', 'product', 'prodsum', 'range', 'evens', 'rellik', 'paritycage', 'sumprod', 'looksay', 'lssum', 'mysterycage',
-  'consecutive', 'evenodd', 'extremes', 'far', 'inequality', 'kropki', 'kropkin', 'pk', 'prime', 'sling', 'ladder', 'tsling', 'xv', 'nonconsecutive', 'bat', 'quad', 'hop', 'thrown', 'wsum', 'littlekiller', 'littlesandwich', 'littlexsum', 'xsumsandwich', 'littlerooms', 'xsumrooms', 'sandwichrooms', 'xsum', 'sandwich', 'skyscraper', 'roomnumbers', 'escape', 'thermo', 'slow', 'mountain', 'gap', 'lots', 'esplit', 'ksplit', 'dualarrow', 'nabner', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'whisper', 'renban', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'duality', 'zipper', 'arrow', 'darrow', 'outxsum', 'outwsum', 'outsandwich', 'outsky', 'outrooms', 'turtle', 'turtleout', 'tsnake', 'hwhisper', 'harrow', 'hrenban', 'hparity', 'hentropic', 'cipher', 'diag', 'antiknight', 'antiking', 'disjoint', 'windows', 'axia', 'echo', 'crowd', 'spin', 'cmax', 'clone', 'countcircles']);
-const QUAD_TOOLS = ['given', 'hole', 'rank', 'freq', 'mwin', 'compline', 'hsign', 'hmag', 'erase', 'cage', 'spcage', 'even', 'odd', 'emax', 'emin', 'pk', 'quad', 'bat', 'cons', 'white', 'black', 'X', 'V', 'gt', 'nwhite', 'nblack', 'prime', 'opp', 'far', 'sling', 'tsling', 'hop', 'throw', 'wsum', 'clue', 'clone', 'ccirc', 'axia', 'echo', 'crowd', 'spin', 'cmax',
+const QUAD_OK = new Set(['complement', 'oneton', 'wrap', 'zero', 'holes', 'signed', 'opposite', 'hiddensign', 'hiddenmag', 'zerosum', 'signpattern', 'rankgiven', 'census', 'missum', 'absent', 'pole', 'twofive', 'killer', 'product', 'prodsum', 'range', 'evens', 'rellik', 'paritycage', 'sumprod', 'looksay', 'lssum', 'mysterycage',
+  'consecutive', 'evenodd', 'extremes', 'far', 'inequality', 'kropki', 'kropkin', 'pk', 'prime', 'sling', 'ladder', 'tsling', 'xv', 'nonconsecutive', 'bat', 'quad', 'hop', 'thrown', 'wsum', 'littlekiller', 'littlesandwich', 'littlexsum', 'xsumsandwich', 'littlerooms', 'xsumrooms', 'sandwichrooms', 'xsum', 'sandwich', 'skyscraper', 'roomnumbers', 'chainrooms', 'coordrooms', 'fog', 'escape', 'thermo', 'slow', 'mountain', 'gap', 'lots', 'esplit', 'ksplit', 'dualarrow', 'nabner', 'pointing', 'prodarrow', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'whisper', 'renban', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'duality', 'zipper', 'arrow', 'darrow', 'outxsum', 'outwsum', 'outsandwich', 'outsky', 'outrooms', 'turtle', 'turtleout', 'tsnake', 'hwhisper', 'harrow', 'hrenban', 'hparity', 'hentropic', 'cipher', 'diag', 'antiknight', 'antiking', 'disjoint', 'windows', 'axia', 'echo', 'crowd', 'spin', 'cmax', 'clone', 'countcircles']);
+const QUAD_TOOLS = ['given', 'hole', 'rank', 'freq', 'mwin', 'nline', 'compline', 'hsign', 'hmag', 'erase', 'cage', 'spcage', 'even', 'odd', 'emax', 'emin', 'pk', 'quad', 'bat', 'cons', 'white', 'black', 'X', 'V', 'gt', 'nwhite', 'nblack', 'prime', 'opp', 'far', 'sling', 'tsling', 'hop', 'throw', 'wsum', 'clue', 'clone', 'ccirc', 'axia', 'echo', 'crowd', 'spin', 'cmax',
   'thermo', 'whisper', 'renban', 'palindrome', 'between', 'regsum', 'parity', 'entropic', 'modular', 'zigzag', 'zipper', 'darrow', 'slow', 'nabner', 'samepar', 'mountain', 'gap', 'lots', 'esplit', 'pointing', 'prodarrow', 'zerosum', 'sumgap', 'cloneline', 'tiedline', 'turnline', 'lrule', 'arrow', 'oline', 'turtle', 'tsnake', 'hwhisper', 'harrow', 'hrenban', 'hparity', 'hentropic'];
 const CAGE_EXCL = ['paritycage', 'killer', 'looksay', 'product', 'prodsum', 'range', 'rellik', 'evens', 'lssum', 'sumprod', 'mysterycage']; // killer + looksay are the one allowed pair (see sameCagePair) // each cage-growth pool claims
 // a big share of the grid on its own, so no two of these ever share a puzzle
@@ -9112,6 +9619,7 @@ function clash(a, b, set) {
   const TMK = ['tenmirror', 'tenmirrorh', 'tenmirrorv'];
   if (TMK.includes(a) && TMK.includes(b) && a !== b) return true;   // one mirror at a time
   if ((a === 'magicwin' && TMK.includes(b)) || (b === 'magicwin' && TMK.includes(a))) return true;   // not combined: a magic window's center is a 5, and the left-right and top-bottom mirrors never allow a 5
+  { const FOGX = ['cipher', 'rankgiven', 'freqcircle', 'hiddensign', 'hiddenmag', 'signpattern'].concat(SHADING_EXCL); if ((a === 'fog' && FOGX.includes(b)) || (b === 'fog' && FOGX.includes(a))) return true; }   // these need their own solver or show hidden information
   if ((a === 'cipher' && b === 'prodsum') || (b === 'cipher' && a === 'prodsum')) return true;   // a Cipher clue is a letter code for a positive number; a product-minus-sum clue can be 0 or negative
   if ((a === 'cipher' && b === 'mysterycage') || (b === 'cipher' && a === 'mysterycage')) return true;
   if (SHADING_EXCL.includes(a) && SHADING_EXCL.includes(b) && a !== b) return true;
@@ -9175,7 +9683,25 @@ function renderDual() {
   const n = X.dualCombos(Array.from(app.dualRules), app.dualMax, app.whisperDiff).length;
   $('#dualNote').textContent = `${n} compatible combination${n === 1 ? '' : 's'} of 2 to ${app.dualMax} rules at whisper gap ${app.whisperDiff}. The generator picks among them at random.`;
 }
+const NEG_KEYS = [['kropki', 'Kropki dots'], ['consecutive', 'Consecutive bars'], ['xv', 'X and V'], ['opposite', 'Opposite dots']];
+function renderNeg() {
+  let box = $('#genNeg');
+  if (!box) { box = document.createElement('div'); box.id = 'genNeg'; box.className = 'small'; $('#genChips').insertAdjacentElement('afterend', box); }
+  const keys = NEG_KEYS.filter(([k]) => app.genSel.has(k));
+  box.hidden = !keys.length;
+  if (!keys.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="tlabel">Marked pairs</div>' + keys.map(([k, n]) => `<label class="cnt"><span>${n}</span><select data-neg="${k}"><option value="">Random</option><option value="on"${app.genNeg[k] === 'on' ? ' selected' : ''}>Every pair marked</option><option value="off"${app.genNeg[k] === 'off' ? ' selected' : ''}>A missing mark says nothing</option></select></label>`).join('') + '<p class="small">Every pair marked: an unmarked pair of neighbors can never fit the rule, so a missing mark is a clue. A missing mark says nothing: unmarked neighbors may or may not fit the rule. Random picks one for each puzzle.</p>';
+}
+const FOG_LABEL = { pair: 'Dots and bars between cells', cell: 'Single-cell marks (odd and even cells)', given: 'Starting digits', line: 'Lines and cages' };
+function renderFogOpts() {
+  let box = $('#genFog');
+  if (!box) { box = document.createElement('div'); box.id = 'genFog'; box.className = 'small'; $('#genChips').insertAdjacentElement('afterend', box); }
+  box.hidden = !app.genSel.has('fog');
+  if (box.hidden) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="tlabel">Fog hides</div>' + X.FOG_KINDS.map(k => `<label class="cnt"><input type="checkbox" data-fogk="${k}"${app.fogKinds.has(k) ? ' checked' : ''}><span>${FOG_LABEL[k]}</span></label>`).join('') + '<p class="small">A clue shows once every cell it touches is clear. A correct digit clears its own cell and the cells it is linked to, and the generator chooses the links so that logic alone can always finish the puzzle. Clues outside the grid always show.</p>';
+}
 function renderCounts() {
+  renderNeg(); renderFogOpts();
   const keys = COUNT_KEYS.filter(k => app.genSel.has(k));
   $('#genLines').hidden = !keys.length;
   if (!keys.length) return;
@@ -9277,12 +9803,19 @@ function runGenerate(list) {
   setTimeout(() => {
     const t0 = Date.now();
     let q = null, spec = null;
-    const counts = {}; COUNT_KEYS.forEach(k => { if (list.includes(k) && app.genCounts[k]) counts[k] = app.genCounts[k]; }); spec = { grid: app.genGrid !== 'std' ? app.genGrid : undefined, olTypes: app.olGen ? Array.from(app.olGen) : undefined, cipherLetters: app.cipherK, variants: list, difficulty: app.genDiff, whisperDiff: app.whisperDiff, density: app.genDensity, lineLength: app.genLenBias, counts, dualityRules: Array.from(app.dualRules), dualityMax: app.dualMax };
+    const counts = {}; COUNT_KEYS.forEach(k => { if (list.includes(k) && app.genCounts[k]) counts[k] = app.genCounts[k]; }); spec = { grid: app.genGrid !== 'std' ? app.genGrid : undefined, olTypes: app.olGen ? Array.from(app.olGen) : undefined, cipherLetters: app.cipherK, cipherWord: !!app.cipherWord, cipherGivens: !!app.cipherGivens, cipherExtract: !!(app.cipherWord && app.cipherExtract), cipherTraits: !!app.cipherTraits, cipherRels: !!app.cipherRels, cipherSetCages: !!app.cipherSetCages, cipherCells: !!(app.cipherWord && app.cipherCells), cipherReveal: !!(app.cipherWord && app.cipherReveal), variants: list, difficulty: app.genDiff, whisperDiff: app.whisperDiff, density: app.genDensity, lineLength: app.genLenBias, counts, dualityRules: Array.from(app.dualRules), dualityMax: app.dualMax, fogKinds: list.includes('fog') ? (app.fogKinds.size ? Array.from(app.fogKinds) : X.FOG_KINDS.slice()) : undefined, negative: Object.fromEntries(NEG_KEYS.filter(([k]) => list.includes(k) && app.genNeg[k]).map(([k]) => [k, app.genNeg[k] === 'on'])) };
     try { q = X.generate(spec, null, 9000); } catch (err) { q = null; }
     app.busy = false; $('#genBtn').disabled = false; $('#surpriseBtn').disabled = false;
     if (!q) { $('#genStatus').textContent = Object.keys(spec.counts).length ? 'Could not place those exact line counts. Lower a count, set it to auto, or try again.' : 'Could not build that mix. Try again, or remove a variant.'; return; }
     $('#genStatus').textContent = `Done in ${((Date.now() - t0) / 1000).toFixed(1)} s. One solution, verified.`;
-    if (q.cipher) { const nl = cipherLetters(q).length; if (nl < app.cipherK) $('#genNote').textContent = `Only ${nl} different digit${nl === 1 ? '' : 's'} appear in this puzzle's clues, so it has ${nl} letter${nl === 1 ? '' : 's'} to find instead of ${app.cipherK}.`; }
+    const miss = [];
+    if (q.cipher) {
+      if ((app.cipherGivens || (app.cipherWord && app.cipherCells)) && !q.cipher.lg) miss.push('No given could be written as a letter without losing the unique solution, so this puzzle has none.');
+      if (app.cipherSetCages && !q.cages.some(c => c.lcage)) miss.push('No letter cage fit the free cells.');
+      if (app.cipherRels && !q.cipher.rels) miss.push('No letter relation applied.');
+    }
+    if (miss.length) $('#genNote').textContent = miss.join(' ');
+    else if (q.cipher && !q.cipher.word) { const nl = cipherLetters(q).length; if (nl < app.cipherK) $('#genNote').textContent = `Only ${nl} different digit${nl === 1 ? '' : 's'} appear in this puzzle's clues, so it has ${nl} letter${nl === 1 ? '' : 's'} to find instead of ${app.cipherK}.`; }
     loadPuzzle(q, 'play');
   }, 40);
 }
@@ -9461,10 +9994,10 @@ function renderDaily() {
   $('#dyPlay').textContent = dn ? 'Play again' : 'Play today’s puzzle';
   $('#dyPlay').disabled = !!app.busy;
   $('#dyStatus').textContent = app.dyStatus || (dn ? 'Solved in ' + fmtTime(dn.t) + (dn.hints ? ' (with hints)' : '') + '.' : 'Not solved yet.');
-  const best = {};
-  Object.keys(D.done).forEach(k => { const e = D.done[k]; if (e.hints) return; const df = X.dailySpec(k).spec.difficulty; if (!(df in best) || e.t < best[df]) best[df] = e.t; });
+  const best = {}, sum = {}, cnt = {};
+  Object.keys(D.done).forEach(k => { const e = D.done[k]; if (e.hints) return; const df = X.dailySpec(k).spec.difficulty; if (!(df in best) || e.t < best[df]) best[df] = e.t; sum[df] = (sum[df] || 0) + e.t; cnt[df] = (cnt[df] || 0) + 1; });
   $('#dyStats').innerHTML = `<div class="dystat"><b>${st.cur}</b><span>Current streak</span></div><div class="dystat"><b>${st.best}</b><span>Longest streak</span></div><div class="dystat"><b>${Object.keys(D.done).length}</b><span>Days solved</span></div>`
-    + `<p class="small dybest">Best times (no hints): ${Object.keys(DDIFF).map(k => DDIFF[k] + ' ' + (k in best ? fmtTime(best[k]) : '—')).join(' · ')}</p>`;
+    + `<p class="small dybest">Best times (no hints): ${Object.keys(DDIFF).map(k => DDIFF[k] + ' ' + (k in best ? fmtTime(best[k]) : '—')).join(' · ')}</p><p class="small dybest">Average times (no hints): ${Object.keys(DDIFF).map(k => DDIFF[k] + ' ' + (k in cnt ? fmtTime(Math.round(sum[k] / cnt[k])) + ' (' + cnt[k] + ')' : '—')).join(' · ')}</p>`;
   const [my, mm] = dparts(app.dyMonth + '-01'), lead = new Date(Date.UTC(my, mm - 1, 1)).getUTCDay(), dim = new Date(Date.UTC(my, mm, 0)).getUTCDate();
   $('#dyMonth').textContent = new Date(Date.UTC(my, mm - 1, 1)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
   $('#dyPrev').disabled = app.dyMonth <= DSTART.slice(0, 7); $('#dyNext').disabled = app.dyMonth >= today.slice(0, 7);
@@ -9666,14 +10199,30 @@ function bind() {
   $('#editBtn').addEventListener('click', () => setTab('edit'));
   // generator
   $$('#genDiff input').forEach(r => r.addEventListener('change', () => { app.genDiff = r.value; }));
+  const CIPHER_OPTS = [['cipherTraits', 'Letter traits: a few letters come tagged odd, even, low, high or prime'], ['cipherRels', 'Letter relations: tags such as A &lt; B or C = A + B'], ['cipherSetCages', 'Letter cages: some cages list the letters of the digits they hold'],
+    ['cipherCells', 'Letter cells: lettered cells may use letters that no clue uses (needs the word key)', 1], ['cipherReveal', 'Phrase blanks: a few letters of the phrase are shown in place (needs the word key)', 1]];
   $('#genWhisper').insertAdjacentHTML('afterend', `<div class="inline" id="genCipher" hidden>
     <label for="cipherK" style="font-weight:700">Letters to find</label>
     <input id="cipherK" type="number" min="1" max="10" inputmode="numeric" value="${app.cipherK}" style="width:4.5em">
-    <span class="small">1 to 10. The other digits stay plain, and every letter appears in at least two clues.</span></div>`);
+    <span class="small">1 to 10. The other digits stay plain, and every letter appears in at least two clues.</span>
+    <label class="small" style="display:block"><input type="checkbox" id="cipherWordOpt"> Word key: the ten letters spell a phrase of 1 to 3 words, with a theme hint</label>
+    <label class="small" style="display:block"><input type="checkbox" id="cipherLgOpt"> Lettered givens: some givens appear as letters</label>
+    <label class="small" style="display:block"><input type="checkbox" id="cipherExOpt" disabled> Extraction finale: numbered cells spell a word (needs the word key)</label>
+    ${CIPHER_OPTS.map(([k, t, dep]) => `<label class="small" style="display:block"><input type="checkbox" data-co="${k}"${dep ? ' class="cwdep" disabled' : ''}> ${t}</label>`).join('')}</div>`);
+  $('#genCipher').addEventListener('change', e => { const k = e.target.dataset && e.target.dataset.co; if (k) app[k] = e.target.checked; });
+  $('#ringBar').insertAdjacentHTML('afterend', `<div id="cipherPanel" class="playonly" hidden style="margin:6px 0 2px"><p id="cpHint" class="small"></p>
+    <div class="inline" id="cpGuess"><input id="cpWord" type="text" maxlength="14" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Key phrase" placeholder="Key phrase" style="width:11em;text-transform:uppercase"><button id="cpTry" class="btn">Try it</button></div>
+    <p id="cpRel" class="small"></p><p id="cpEx" class="small"></p></div>`);
+  $('#cpTry').addEventListener('click', cipherGuess);
+  $('#cpWord').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); cipherGuess(); } });
+  $('#cipherWordOpt').addEventListener('change', e => { app.cipherWord = e.target.checked; $('#cipherExOpt').disabled = !e.target.checked; if (!e.target.checked) { $('#cipherExOpt').checked = false; app.cipherExtract = false; } $$('#genCipher .cwdep').forEach(i => { i.disabled = !e.target.checked; if (!e.target.checked) { i.checked = false; app[i.dataset.co] = false; } }); });
+  $('#cipherLgOpt').addEventListener('change', e => { app.cipherGivens = e.target.checked; });
+  $('#cipherExOpt').addEventListener('change', e => { app.cipherExtract = e.target.checked; });
   $('#cipherK').addEventListener('change', e => { const v = Math.max(1, Math.min(10, Math.floor(+e.target.value) || 10)); app.cipherK = v; e.target.value = v; });
   $('#whisperGen').addEventListener('change', e => { app.whisperDiff = +e.target.value; if (app.genSel.has('duality')) renderDual(); });
   $('#genDensity').addEventListener('change', e => { app.genDensity = e.target.value; });
   $('#genLenBias').addEventListener('change', e => { app.genLenBias = e.target.value; });
+  document.addEventListener('change', e => { const fk = e.target && e.target.dataset && e.target.dataset.fogk; if (fk) { if (e.target.checked) app.fogKinds.add(fk); else app.fogKinds.delete(fk); return; } const k = e.target && e.target.dataset && e.target.dataset.neg; if (!k) return; if (e.target.value) app.genNeg[k] = e.target.value; else delete app.genNeg[k]; });
   $('#genCounts').addEventListener('input', e => { const k = e.target.dataset.cnt; if (!k) return; const v = parseInt(e.target.value, 10); if (v >= 1) app.genCounts[k] = Math.min(12, v); else delete app.genCounts[k]; });
   $('#olGenChips').addEventListener('change', e => { const r = e.target.dataset.og; if (!r) return; if (!app.olGen) { const auto = X.OL_RULES.filter(t => app.genSel.has(t)); app.olGen = new Set(auto.length ? auto : OL_GEN_DEFAULT); } if (e.target.checked) app.olGen.add(r); else app.olGen.delete(r); if (!app.olGen.size) app.olGen = null; renderGenOl(); });
   $('#olGenReset').addEventListener('click', () => { app.olGen = null; renderGenOl(); });
