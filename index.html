@@ -3701,7 +3701,29 @@ function fogDesign(p, rng, kinds, deadline, o) {   // a few tries; the one with 
     if (f && (!best || f.c.length < best.c.length)) best = f;
     if (best && best.c.length <= Math.floor(NN * 0.4)) break;
   }
+  if (best) fogAugment(p, best, rng);
   return best;
+}
+/* give most cells a reveal link, aimed at fogged cells that carry clues; extra links only clear more fog, so the solve stays possible */
+function fogAugment(p, fog, rng) {
+  const items = fogItems(p, fog.k), hid = fog.k.includes('given');
+  const st0 = fogState(p, fog, new Map());
+  const cells = Array.from({ length: NN }, (_, i) => i).filter(i => !HOLE[i]);
+  const weight = y => { let w = 0.2; if (hid && p.givens[y]) w += 2; for (const it of items) if (it.cells.includes(y)) w += 1; return w; };
+  const targets = cells.filter(y => !st0.clear.has(y));
+  for (const x of shuffle(cells.slice(), rng)) {
+    const have = fog.l[x] || [];
+    if (have.length >= 3 || rng() > 0.8) continue;
+    const want = 1 + (rng() < 0.3 ? 1 : 0) - (have.length ? 1 : 0);
+    for (let k = 0; k < want; k++) {
+      const pool = targets.filter(y => y !== x && !(fog.l[x] || []).includes(y));
+      if (!pool.length) break;
+      let tot = 0; pool.forEach(y => { tot += weight(y); });
+      let r = rng() * tot, pick = pool[pool.length - 1];
+      for (const y of pool) { r -= weight(y); if (r <= 0) { pick = y; break; } }
+      fog.l[x] = (fog.l[x] || []).concat(pick);
+    }
+  }
 }
 root.SX = { FOG_KINDS, fogItems, fogState, fogView, fogForced, fogRun, fogDesign, chainVal, chainHops, coordVal, coordFrame, coordCell, chkChain, chkCoord, wsVal, wsSel, locCol, isSigned: () => SIGNED, orthPairsW, chkThrow, chkSling, chkTurn, chkPos, chkPole, chkWsIn, chkWsOut, wsRange, nbr8, chkEcho, chkCrowd, chkSpin, spinRing, chkPk, pkRel, chkSumProd, chkLsSum, raysOf, chkLots, chkMountain, chkGap, chkLoc, isPrime, chkEvens, WINDOWS, chkDarrow, chkRange, hopRay, chkHop, N, NN, ALL, bit, EVEN, ODD, ix, rowOf, colOf, inGrid, pop, mulberry32, shuffle, pick, nbr4, nbr8, orthPairs,
   stdRegions, quadRegions, digitsOf, maskOf, setDigits, getDM, getFAR, lsDiag, comboHalf, COMBO_HALVES, newPuzzle, usesShade, clueRange, outVal, escBoxes, chainR, sumRanges, regRuns, chkTurtle, chkTurtleD, chkHidden, countHidden, HID_MIN, tuDir, turtleCells, turnClassAt, turnOfDigit, linePartner, chkRegEsc, escCi, escD, regSumBounds, quadCells, chkQuad, verifyQuad, LINE_RULES, LINE_ALL, diagCross, branchOK, OL_RULES, olAllowed, OWN_LINE_RULES, esDots, esSegs, esDotSets, esAny, chkEsplit, chkZipper, lineTypes, grpOf, lineOK, lineFeasible, clonePuzzle, clueSeq, compile, solvePuzzle, verify, verifyShade, conflicts, shadeConflicts, RING_LABEL,
@@ -6961,6 +6983,8 @@ function fogCtx() {
   for (const f of ['edges', 'ext', 'hop', 'pk', 'lines', 'cages']) v[f] = (p[f] || []).filter((_, i) => !hide[f].has(i));
   const q = X.fogView(p, p.fog, st, new Map()), m = X.compile(q);   // the rules the player can see, for conflict highlighting
   X.setDigits(p);
+  const prev = app.fogC && app.fogC.p === p ? app.fogC.clear : null;
+  if (prev) { const nw = Array.from(st.clear).filter(i => !prev.has(i)); if (nw.length) { app.fogNew = new Set(nw); app.fogNewUntil = Date.now() + 1400; setTimeout(() => { if (app.tab !== 'edit') renderBoard(); }, 1450); } }
   return app.fogC = { p, key, clear: st.clear, kn: st.kn, view: v, q, m };
 }
 const curGivens = () => { const F = fogCtx(); return F ? F.view.givens : app.puzzle.givens; };
@@ -7770,6 +7794,7 @@ function renderBoard() {
   const badS = (app.showConflicts && !editing) ? X.shadeConflicts(getModel(), g, effShade()) : new Set();
   const sol = (P && P.showSol) ? getSol().sol : null;
   const tint = (!is9(p) && !isStd(p)) || (editing && app.tool === 'region');
+  if (!document.getElementById('fogCss')) { const st = document.createElement('style'); st.id = 'fogCss'; st.textContent = '.fognew{fill:#ffd24a;pointer-events:none;animation:fogfade 1.4s ease-out forwards}@keyframes fogfade{0%{opacity:.75}100%{opacity:0}}'; document.head.appendChild(st); }
   let s = F ? '<defs><pattern id="fogpat" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><rect width="9" height="9" fill="#cfd6e1"/><line x1="0" y1="0" x2="0" y2="9" stroke="#bcc6d4" stroke-width="3"/></pattern></defs>' : ''; s += `<rect class="bd" x="${RING}" y="${RING}" width="${N * CELL}" height="${N * CELL}"/>`;
 
   for (let i = 0; i < NN; i++) {
@@ -7778,6 +7803,7 @@ function renderBoard() {
     s += colorSvg(cellMask(i, editing), x, y, i);
     if (p.holes && p.holes.includes(i)) s += `<rect class="hole" x="${x}" y="${y}" width="${CELL}" height="${CELL}" style="fill:#3a404c"/>`;
     else if ((bad.has(i) && g[i]) || badS.has(i)) s += `<rect class="bad" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
+    if (F && app.fogNew && app.fogNew.has(i) && Date.now() < app.fogNewUntil) s += `<rect class="fognew" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
     if (F && !F.clear.has(i)) s += `<rect class="fog" style="fill:url(#fogpat);pointer-events:none" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
     if (P && P.wrong.has(i)) s += `<rect class="wrong" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
     if (editing && app.selCage >= 0 && p.cages[app.selCage] && p.cages[app.selCage].cells.includes(i)) s += `<rect class="hl" x="${x}" y="${y}" width="${CELL}" height="${CELL}"/>`;
